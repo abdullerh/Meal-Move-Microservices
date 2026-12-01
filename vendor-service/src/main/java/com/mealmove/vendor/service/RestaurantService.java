@@ -1,0 +1,29 @@
+package com.mealmove.vendor.service;
+
+import com.mealmove.vendor.dto.request.AddStaffRequest;
+import com.mealmove.vendor.dto.request.CreateRestaurantRequest;
+import com.mealmove.vendor.dto.request.UpdateRestaurantRequest;
+import com.mealmove.vendor.dto.response.RestaurantResponse;
+import com.mealmove.vendor.dto.response.StaffResponse;
+
+import java.util.List;
+import java.util.UUID;
+
+public interface RestaurantService {
+
+    RestaurantResponse create(UUID ownerId, CreateRestaurantRequest request);
+
+    RestaurantResponse get(UUID restaurantId);
+
+    RestaurantResponse update(UUID restaurantId, UpdateRestaurantRequest request);
+
+    RestaurantResponse setOpen(UUID restaurantId, boolean open);
+
+    List<StaffResponse> listStaff(UUID restaurantId);
+
+    StaffResponse addStaff(UUID restaurantId, UUID actorId, AddStaffRequest request);
+
+    boolean isStaff(UUID restaurantId, UUID userId);
+
+    void removeStaff(UUID restaurantId, UUID actorId, UUID targetUserId);
+}
