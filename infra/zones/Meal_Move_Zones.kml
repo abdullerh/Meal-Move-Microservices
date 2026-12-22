@@ -1,0 +1,685 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<kml xmlns="http://www.opengis.net/kml/2.2">
+  <Document>
+    <name>Meal Move Zones</name>
+    <description/>
+    <Style id="icon-1899-0288D1-nodesc-normal">
+      <IconStyle>
+        <color>ffd18802</color>
+        <scale>1</scale>
+        <Icon>
+          <href>https://www.gstatic.com/mapspro/images/stock/503-wht-blank_maps.png</href>
+        </Icon>
+        <hotSpot x="32" xunits="pixels" y="64" yunits="insetPixels"/>
+      </IconStyle>
+      <LabelStyle>
+        <scale>0</scale>
+      </LabelStyle>
+      <BalloonStyle>
+        <text><![CDATA[<h3>$[name]</h3>]]></text>
+      </BalloonStyle>
+    </Style>
+    <Style id="icon-1899-0288D1-nodesc-highlight">
+      <IconStyle>
+        <color>ffd18802</color>
+        <scale>1</scale>
+        <Icon>
+          <href>https://www.gstatic.com/mapspro/images/stock/503-wht-blank_maps.png</href>
+        </Icon>
+        <hotSpot x="32" xunits="pixels" y="64" yunits="insetPixels"/>
+      </IconStyle>
+      <LabelStyle>
+        <scale>1</scale>
+      </LabelStyle>
+      <BalloonStyle>
+        <text><![CDATA[<h3>$[name]</h3>]]></text>
+      </BalloonStyle>
+    </Style>
+    <StyleMap id="icon-1899-0288D1-nodesc">
+      <Pair>
+        <key>normal</key>
+        <styleUrl>#icon-1899-0288D1-nodesc-normal</styleUrl>
+      </Pair>
+      <Pair>
+        <key>highlight</key>
+        <styleUrl>#icon-1899-0288D1-nodesc-highlight</styleUrl>
+      </Pair>
+    </StyleMap>
+    <Folder>
+      <name>Untitled layer</name>
+      <Placemark>
+        <name><![CDATA[122 KIL & Microbiology
+]]></name>
+        <styleUrl>#icon-1899-0288D1-nodesc</styleUrl>
+        <Point>
+          <coordinates>
+            7.651774,11.1524006,0
+          </coordinates>
+        </Point>
+      </Placemark>
+      <Placemark>
+        <name><![CDATA[123 Senate Building & Admin Core]]></name>
+        <styleUrl>#icon-1899-0288D1-nodesc</styleUrl>
+        <Point>
+          <coordinates>
+            7.6550219,11.1510182,0
+          </coordinates>
+        </Point>
+      </Placemark>
+      <Placemark>
+        <name>101 Engineering Core</name>
+        <styleUrl>#icon-1899-0288D1-nodesc</styleUrl>
+        <Point>
+          <coordinates>
+            7.6502607,11.1524721,0
+          </coordinates>
+        </Point>
+      </Placemark>
+      <Placemark>
+        <name>124 Quantity Survey</name>
+        <styleUrl>#icon-1899-0288D1-nodesc</styleUrl>
+        <Point>
+          <coordinates>
+            7.6496385,11.1513021,0
+          </coordinates>
+        </Point>
+      </Placemark>
+      <Placemark>
+        <name>102 Engineering Wing 2 (Danfodio Corridor)</name>
+        <styleUrl>#icon-1899-0288D1-nodesc</styleUrl>
+        <Point>
+          <coordinates>
+            7.6472752,11.1527654,0
+          </coordinates>
+        </Point>
+      </Placemark>
+      <Placemark>
+        <name><![CDATA[103 Engineering Wing 3 (Outer Engineering & Telecom)]]></name>
+        <styleUrl>#icon-1899-0288D1-nodesc</styleUrl>
+        <Point>
+          <coordinates>
+            7.6494523,11.1521482,0
+          </coordinates>
+        </Point>
+      </Placemark>
+      <Placemark>
+        <name><![CDATA[104 Biochemistry & Chem. Eng. Annex]]></name>
+        <styleUrl>#icon-1899-0288D1-nodesc</styleUrl>
+        <Point>
+          <coordinates>
+            7.6517785,11.1496254,0
+          </coordinates>
+        </Point>
+      </Placemark>
+      <Placemark>
+        <name><![CDATA[105 Botany, Biology & Zoology]]></name>
+        <styleUrl>#icon-1899-0288D1-nodesc</styleUrl>
+        <Point>
+          <coordinates>
+            7.6528854,11.1511886,0
+          </coordinates>
+        </Point>
+      </Placemark>
+      <Placemark>
+        <name><![CDATA[106 Mathematics & Statistics]]></name>
+        <styleUrl>#icon-1899-0288D1-nodesc</styleUrl>
+        <Point>
+          <coordinates>
+            7.6538304,11.1508083,0
+          </coordinates>
+        </Point>
+      </Placemark>
+      <Placemark>
+        <name><![CDATA[107 Physics & Chemistry]]></name>
+        <styleUrl>#icon-1899-0288D1-nodesc</styleUrl>
+        <Point>
+          <coordinates>
+            7.6528666,11.1502978,0
+          </coordinates>
+        </Point>
+      </Placemark>
+      <Placemark>
+        <name><![CDATA[108 Geography & Geology]]></name>
+        <styleUrl>#icon-1899-0288D1-nodesc</styleUrl>
+        <Point>
+          <coordinates>
+            7.6537891,11.1498892,0
+          </coordinates>
+        </Point>
+      </Placemark>
+      <Placemark>
+        <name><![CDATA[109 Architecture, Building & Fine Arts
+]]></name>
+        <styleUrl>#icon-1899-0288D1-nodesc</styleUrl>
+        <Point>
+          <coordinates>
+            7.6510038,11.1514421,0
+          </coordinates>
+        </Point>
+      </Placemark>
+      <Placemark>
+        <name>110 Education Core
+</name>
+        <styleUrl>#icon-1899-0288D1-nodesc</styleUrl>
+        <Point>
+          <coordinates>
+            7.6529201,11.1493048,0
+          </coordinates>
+        </Point>
+      </Placemark>
+      <Placemark>
+        <name><![CDATA[114 Veterinary Pre-Clinical & Academic
+]]></name>
+        <styleUrl>#icon-1899-0288D1-nodesc</styleUrl>
+        <Point>
+          <coordinates>
+            7.6491278,11.1561076,0
+          </coordinates>
+        </Point>
+      </Placemark>
+      <Placemark>
+        <name><![CDATA[115 Veterinary Clinical & Hospital
+]]></name>
+        <styleUrl>#icon-1899-0288D1-nodesc</styleUrl>
+        <Point>
+          <coordinates>
+            7.6499237,11.1573296,0
+          </coordinates>
+        </Point>
+      </Placemark>
+      <Placemark>
+        <name>119 Pharmaceutical Sciences
+</name>
+        <styleUrl>#icon-1899-0288D1-nodesc</styleUrl>
+        <Point>
+          <coordinates>
+            7.6505028,11.1549197,0
+          </coordinates>
+        </Point>
+      </Placemark>
+      <Placemark>
+        <name>120 Basic Medical Sciences
+</name>
+        <styleUrl>#icon-1899-0288D1-nodesc</styleUrl>
+        <Point>
+          <coordinates>
+            7.6489079,11.1537232,0
+          </coordinates>
+        </Point>
+      </Placemark>
+      <Placemark>
+        <name>121 Allied Health Sciences</name>
+        <styleUrl>#icon-1899-0288D1-nodesc</styleUrl>
+        <Point>
+          <coordinates>
+            7.6486612,11.1546179,0
+          </coordinates>
+        </Point>
+      </Placemark>
+      <Placemark>
+        <name>117 Faculty of Social Sciences
+</name>
+        <styleUrl>#icon-1899-0288D1-nodesc</styleUrl>
+        <Point>
+          <coordinates>
+            7.6513154,11.1495292,0
+          </coordinates>
+        </Point>
+      </Placemark>
+      <Placemark>
+        <name>111 Education Outer Wing</name>
+        <styleUrl>#icon-1899-0288D1-nodesc</styleUrl>
+        <Point>
+          <coordinates>
+            7.651546,11.1492538,0
+          </coordinates>
+        </Point>
+      </Placemark>
+      <Placemark>
+        <name>125, Department of Political Science and International Studies</name>
+        <styleUrl>#icon-1899-0288D1-nodesc</styleUrl>
+        <Point>
+          <coordinates>
+            7.65082,11.1495871,0
+          </coordinates>
+        </Point>
+      </Placemark>
+      <Placemark>
+        <name>126, Department of Economics, and LH Lecture Theatre</name>
+        <styleUrl>#icon-1899-0288D1-nodesc</styleUrl>
+        <Point>
+          <coordinates>
+            7.6504302,11.1502012,0
+          </coordinates>
+        </Point>
+      </Placemark>
+      <Placemark>
+        <name>127 Annex, Faculty of Social Science, Lecture Theatres and Offices</name>
+        <styleUrl>#icon-1899-0288D1-nodesc</styleUrl>
+        <Point>
+          <coordinates>
+            7.6497353,11.1506937,0
+          </coordinates>
+        </Point>
+      </Placemark>
+      <Placemark>
+        <name>128 Old Department of Political Science and International Studies</name>
+        <styleUrl>#icon-1899-0288D1-nodesc</styleUrl>
+        <Point>
+          <coordinates>
+            7.6491059,11.1503779,0
+          </coordinates>
+        </Point>
+      </Placemark>
+      <Placemark>
+        <name>118 ABU Business School
+</name>
+        <styleUrl>#icon-1899-0288D1-nodesc</styleUrl>
+        <Point>
+          <coordinates>
+            7.6518115,11.1445257,0
+          </coordinates>
+        </Point>
+      </Placemark>
+      <Placemark>
+        <name>129 ABU Business School Hostel</name>
+        <styleUrl>#icon-1899-0288D1-nodesc</styleUrl>
+        <Point>
+          <coordinates>
+            7.6509103,11.1453888,0
+          </coordinates>
+        </Point>
+      </Placemark>
+      <Placemark>
+        <name>130 NAERLS Suites and Conference Center</name>
+        <styleUrl>#icon-1899-0288D1-nodesc</styleUrl>
+        <Point>
+          <coordinates>
+            7.6399866,11.1612469,0
+          </coordinates>
+        </Point>
+      </Placemark>
+      <Placemark>
+        <name>131 NAERLS</name>
+        <styleUrl>#icon-1899-0288D1-nodesc</styleUrl>
+        <Point>
+          <coordinates>
+            7.6377979,11.1619487,0
+          </coordinates>
+        </Point>
+      </Placemark>
+      <Placemark>
+        <name><![CDATA[113 Agriculture Research & Animal Science
+]]></name>
+        <styleUrl>#icon-1899-0288D1-nodesc</styleUrl>
+        <Point>
+          <coordinates>
+            7.6340891,11.1631598,0
+          </coordinates>
+        </Point>
+      </Placemark>
+      <Placemark>
+        <name>112 Agriculture Academic Complex
+</name>
+        <styleUrl>#icon-1899-0288D1-nodesc</styleUrl>
+        <Point>
+          <coordinates>
+            7.633183,11.165905,0
+          </coordinates>
+        </Point>
+      </Placemark>
+      <Placemark>
+        <name>132 Department of Crop Production</name>
+        <styleUrl>#icon-1899-0288D1-nodesc</styleUrl>
+        <Point>
+          <coordinates>
+            7.6326,11.1636744,0
+          </coordinates>
+        </Point>
+      </Placemark>
+      <Placemark>
+        <name>133 Division of Agriculture, DAC</name>
+        <styleUrl>#icon-1899-0288D1-nodesc</styleUrl>
+        <Point>
+          <coordinates>
+            7.6357288,11.1649991,0
+          </coordinates>
+        </Point>
+      </Placemark>
+      <Placemark>
+        <name>116 Faculty of Arts
+</name>
+        <styleUrl>#icon-1899-0288D1-nodesc</styleUrl>
+        <Point>
+          <coordinates>
+            7.6535382,11.1485404,0
+          </coordinates>
+        </Point>
+      </Placemark>
+      <Placemark>
+        <name>134 Faculty of Arts parking lot</name>
+        <styleUrl>#icon-1899-0288D1-nodesc</styleUrl>
+        <Point>
+          <coordinates>
+            7.6544972,11.1493165,0
+          </coordinates>
+        </Point>
+      </Placemark>
+      <Placemark>
+        <name>201 Computer Science (Phase II)
+</name>
+        <styleUrl>#icon-1899-0288D1-nodesc</styleUrl>
+        <Point>
+          <coordinates>
+            7.6426339,11.1354952,0
+          </coordinates>
+        </Point>
+      </Placemark>
+      <Placemark>
+        <name>203 NITDA ICT hub.</name>
+        <styleUrl>#icon-1899-0288D1-nodesc</styleUrl>
+        <Point>
+          <coordinates>
+            7.6418221,11.1357741,0
+          </coordinates>
+        </Point>
+      </Placemark>
+      <Placemark>
+        <name>202 Department of Urban and Regional Planning</name>
+        <styleUrl>#icon-1899-0288D1-nodesc</styleUrl>
+        <Point>
+          <coordinates>
+            7.6416166,11.1370844,0
+          </coordinates>
+        </Point>
+      </Placemark>
+      <Placemark>
+        <name>204 Department of Geomatics</name>
+        <styleUrl>#icon-1899-0288D1-nodesc</styleUrl>
+        <Point>
+          <coordinates>
+            7.6417489,11.1377055,0
+          </coordinates>
+        </Point>
+      </Placemark>
+      <Placemark>
+        <name>205 Department of Glass Technology</name>
+        <styleUrl>#icon-1899-0288D1-nodesc</styleUrl>
+        <Point>
+          <coordinates>
+            7.641259,11.1381318,0
+          </coordinates>
+        </Point>
+      </Placemark>
+      <Placemark>
+        <name>206 Dangote Hostel</name>
+        <styleUrl>#icon-1899-0288D1-nodesc</styleUrl>
+        <Point>
+          <coordinates>
+            7.6396656,11.1371423,0
+          </coordinates>
+        </Point>
+      </Placemark>
+      <Placemark>
+        <name>207 Shehu Idris Hostel</name>
+        <styleUrl>#icon-1899-0288D1-nodesc</styleUrl>
+        <Point>
+          <coordinates>
+            7.6377887,11.1386257,0
+          </coordinates>
+        </Point>
+      </Placemark>
+      <Placemark>
+        <name>208 Center for Inland Basin Studies</name>
+        <styleUrl>#icon-1899-0288D1-nodesc</styleUrl>
+        <Point>
+          <coordinates>
+            7.6444227,11.137902,0
+          </coordinates>
+        </Point>
+      </Placemark>
+      <Placemark>
+        <name>209 American Consulate in ABU</name>
+        <styleUrl>#icon-1899-0288D1-nodesc</styleUrl>
+        <Point>
+          <coordinates>
+            7.6469946,11.1376263,0
+          </coordinates>
+        </Point>
+      </Placemark>
+      <Placemark>
+        <name>210 Phase 2 CBT Center</name>
+        <styleUrl>#icon-1899-0288D1-nodesc</styleUrl>
+        <Point>
+          <coordinates>
+            7.6363592,11.1364196,0
+          </coordinates>
+        </Point>
+      </Placemark>
+      <Placemark>
+        <name>211 ABU Sick Bay Phase 2</name>
+        <styleUrl>#icon-1899-0288D1-nodesc</styleUrl>
+        <Point>
+          <coordinates>
+            7.6365952,11.1376618,0
+          </coordinates>
+        </Point>
+      </Placemark>
+      <Placemark>
+        <name>212 Department of Industrial Design</name>
+        <styleUrl>#icon-1899-0288D1-nodesc</styleUrl>
+        <Point>
+          <coordinates>
+            7.6408522,11.1364318,0
+          </coordinates>
+        </Point>
+      </Placemark>
+      <Placemark>
+        <name>135 ABU staff school</name>
+        <styleUrl>#icon-1899-0288D1-nodesc</styleUrl>
+        <Point>
+          <coordinates>
+            7.6529165,11.1471216,0
+          </coordinates>
+        </Point>
+      </Placemark>
+      <Placemark>
+        <name>136 ABU Security Office</name>
+        <styleUrl>#icon-1899-0288D1-nodesc</styleUrl>
+        <Point>
+          <coordinates>
+            7.6549238,11.1493002,0
+          </coordinates>
+        </Point>
+      </Placemark>
+      <Placemark>
+        <name>137 Institute of Development and Research (IDR and T)</name>
+        <styleUrl>#icon-1899-0288D1-nodesc</styleUrl>
+        <Point>
+          <coordinates>
+            7.6553811,11.1500849,0
+          </coordinates>
+        </Point>
+      </Placemark>
+      <Placemark>
+        <name>138 ABU Distance Learning Center</name>
+        <styleUrl>#icon-1899-0288D1-nodesc</styleUrl>
+        <Point>
+          <coordinates>
+            7.6560892,11.151177,0
+          </coordinates>
+        </Point>
+      </Placemark>
+      <Placemark>
+        <name>139 basketball court/Amina Hall parking lot</name>
+        <styleUrl>#icon-1899-0288D1-nodesc</styleUrl>
+        <Point>
+          <coordinates>
+            7.6551817,11.152024,0
+          </coordinates>
+        </Point>
+      </Placemark>
+      <Placemark>
+        <name>301 Queen Amina Hall
+</name>
+        <styleUrl>#icon-1899-0288D1-nodesc</styleUrl>
+        <Point>
+          <coordinates>
+            7.6550887,11.1524345,0
+          </coordinates>
+        </Point>
+      </Placemark>
+      <Placemark>
+        <name><![CDATA[302 Ribadu & Alexander Halls
+]]></name>
+        <styleUrl>#icon-1899-0288D1-nodesc</styleUrl>
+        <Point>
+          <coordinates>
+            7.6541257,11.1523991,0
+          </coordinates>
+        </Point>
+      </Placemark>
+      <Placemark>
+        <name>303 Suleiman Hall
+</name>
+        <styleUrl>#icon-1899-0288D1-nodesc</styleUrl>
+        <Point>
+          <coordinates>
+            7.6530086,11.1538058,0
+          </coordinates>
+        </Point>
+      </Placemark>
+      <Placemark>
+        <name><![CDATA[304 ICSA & Ramat Halls
+]]></name>
+        <styleUrl>#icon-1899-0288D1-nodesc</styleUrl>
+        <Point>
+          <coordinates>
+            7.6488486,11.149765,0
+          </coordinates>
+        </Point>
+      </Placemark>
+      <Placemark>
+        <name>305 Akenzua Hall
+</name>
+        <styleUrl>#icon-1899-0288D1-nodesc</styleUrl>
+        <Point>
+          <coordinates>
+            7.6597463,11.1533159,0
+          </coordinates>
+        </Point>
+      </Placemark>
+      <Placemark>
+        <name>100 ABU Central Mosque</name>
+        <styleUrl>#icon-1899-0288D1-nodesc</styleUrl>
+        <Point>
+          <coordinates>
+            7.6566903,11.1531995,0
+          </coordinates>
+        </Point>
+      </Placemark>
+      <Placemark>
+        <name>199 Chapel of Redemption</name>
+        <styleUrl>#icon-1899-0288D1-nodesc</styleUrl>
+        <Point>
+          <coordinates>
+            7.6544358,11.1533086,0
+          </coordinates>
+        </Point>
+      </Placemark>
+      <Placemark>
+        <name>306 Usman Danfodio Hall
+</name>
+        <styleUrl>#icon-1899-0288D1-nodesc</styleUrl>
+        <Point>
+          <coordinates>
+            7.6476674,11.1547548,0
+          </coordinates>
+        </Point>
+      </Placemark>
+      <Placemark>
+        <name>307 new hostels</name>
+        <styleUrl>#icon-1899-0288D1-nodesc</styleUrl>
+        <Point>
+          <coordinates>
+            7.646818,11.1572986,0
+          </coordinates>
+        </Point>
+      </Placemark>
+      <Placemark>
+        <name>140 ABU Sick Bay</name>
+        <styleUrl>#icon-1899-0288D1-nodesc</styleUrl>
+        <Point>
+          <coordinates>
+            7.6519014,11.1544873,0
+          </coordinates>
+        </Point>
+      </Placemark>
+      <Placemark>
+        <name>141 Abdullahi Muhammad Public Library</name>
+        <styleUrl>#icon-1899-0288D1-nodesc</styleUrl>
+        <Point>
+          <coordinates>
+            7.6525004,11.1564801,0
+          </coordinates>
+        </Point>
+      </Placemark>
+      <Placemark>
+        <name>142 Demonstration Secondary School</name>
+        <styleUrl>#icon-1899-0288D1-nodesc</styleUrl>
+        <Point>
+          <coordinates>
+            7.6544471,11.1550076,0
+          </coordinates>
+        </Point>
+      </Placemark>
+      <Placemark>
+        <name>143 ABU Post Office</name>
+        <styleUrl>#icon-1899-0288D1-nodesc</styleUrl>
+        <Point>
+          <coordinates>
+            7.6578347,11.1541368,0
+          </coordinates>
+        </Point>
+      </Placemark>
+      <Placemark>
+        <name>144 ABU Microfinance Bank</name>
+        <styleUrl>#icon-1899-0288D1-nodesc</styleUrl>
+        <Point>
+          <coordinates>
+            7.6580993,11.1543246,0
+          </coordinates>
+        </Point>
+      </Placemark>
+      <Placemark>
+        <name>145 Aluta parking lot and guidance and counseling</name>
+        <styleUrl>#icon-1899-0288D1-nodesc</styleUrl>
+        <Point>
+          <coordinates>
+            7.6557693,11.1522268,0
+          </coordinates>
+        </Point>
+      </Placemark>
+      <Placemark>
+        <name>401 Zango (5G Axis)
+</name>
+        <styleUrl>#icon-1899-0288D1-nodesc</styleUrl>
+        <Point>
+          <coordinates>
+            7.6661822,11.1495989,0
+          </coordinates>
+        </Point>
+      </Placemark>
+      <Placemark>
+        <name>402 Samaru Frontage
+</name>
+        <styleUrl>#icon-1899-0288D1-nodesc</styleUrl>
+        <Point>
+          <coordinates>
+            7.6530775,11.1575738,0
+          </coordinates>
+        </Point>
+      </Placemark>
+    </Folder>
+  </Document>
+</kml>

@@ -19,6 +19,10 @@ public interface RestaurantService {
 
     RestaurantResponse setOpen(UUID restaurantId, boolean open);
 
+    RestaurantResponse pause(UUID restaurantId, int minutes);
+
+    RestaurantResponse resume(UUID restaurantId);
+
     List<StaffResponse> listStaff(UUID restaurantId);
 
     StaffResponse addStaff(UUID restaurantId, UUID actorId, AddStaffRequest request);

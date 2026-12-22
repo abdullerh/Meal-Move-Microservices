@@ -51,6 +51,18 @@ public class RestaurantController {
         return restaurantService.setOpen(restaurantId, open);
     }
 
+    @PatchMapping("/{restaurantId}/pause")
+    @PreAuthorize("@restaurantAccess.isStaff(#restaurantId, authentication)")
+    public RestaurantResponse pause(@PathVariable UUID restaurantId, @RequestParam int minutes) {
+        return restaurantService.pause(restaurantId, minutes);
+    }
+
+    @PatchMapping("/{restaurantId}/resume")
+    @PreAuthorize("@restaurantAccess.isStaff(#restaurantId, authentication)")
+    public RestaurantResponse resume(@PathVariable UUID restaurantId) {
+        return restaurantService.resume(restaurantId);
+    }
+
     @GetMapping("/{restaurantId}/staff")
     @PreAuthorize("@restaurantAccess.isStaff(#restaurantId, authentication)")
     public List<StaffResponse> listStaff(@PathVariable UUID restaurantId) {

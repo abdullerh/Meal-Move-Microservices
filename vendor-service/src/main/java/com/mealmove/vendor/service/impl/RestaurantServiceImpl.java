@@ -21,6 +21,7 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
@@ -78,6 +79,25 @@ public class RestaurantServiceImpl implements RestaurantService {
     public RestaurantResponse setOpen(UUID restaurantId, boolean open) {
         Restaurant restaurant = loadRestaurant(restaurantId);
         restaurant.setOpen(open);
+        return toResponse(restaurant);
+    }
+
+    @Override
+    @Transactional
+    public RestaurantResponse pause(UUID restaurantId, int minutes) {
+        if (minutes != 15 && minutes != 30 && minutes != 60) {
+            throw ApiException.badRequest("INVALID_PAUSE_DURATION", "Pause duration must be 15, 30, or 60 minutes");
+        }
+        Restaurant restaurant = loadRestaurant(restaurantId);
+        restaurant.setPausedUntil(Instant.now().plus(Duration.ofMinutes(minutes)));
+        return toResponse(restaurant);
+    }
+
+    @Override
+    @Transactional
+    public RestaurantResponse resume(UUID restaurantId) {
+        Restaurant restaurant = loadRestaurant(restaurantId);
+        restaurant.setPausedUntil(null);
         return toResponse(restaurant);
     }
 

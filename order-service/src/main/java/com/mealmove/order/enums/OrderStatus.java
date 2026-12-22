@@ -1,0 +1,5 @@
+package com.mealmove.order.enums;
+
+public enum OrderStatus {
+    AWAITING_PAYMENT, PLACED, ACCEPTED, PREPARING, READY_FOR_PICKUP, PICKED_UP, DELIVERED, CANCELLED, REJECTED
+}

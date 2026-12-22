@@ -1,0 +1,108 @@
+server:
+  port: 8080
+
+logging:
+  level:
+    org.springframework.web: DEBUG
+
+resilience4j:
+  circuitbreaker:
+    instances:
+      authServiceCB:
+        sliding-window-size: 10
+        failure-rate-threshold: 50       # opens once 50% of the last 10 calls failed
+        wait-duration-in-open-state: 10s # then waits 10s before testing again
+        permitted-number-of-calls-in-half-open-state: 3
+      vendorServiceCB:
+        sliding-window-size: 10
+        failure-rate-threshold: 50
+        wait-duration-in-open-state: 10s
+        permitted-number-of-calls-in-half-open-state: 3
+      orderServiceCB:
+        sliding-window-size: 10
+        failure-rate-threshold: 50
+        wait-duration-in-open-state: 10s
+        permitted-number-of-calls-in-half-open-state: 3
+  timelimiter:
+    instances:
+      authServiceCB:
+        timeout-duration: 6s  # a hung request counts as a failure after 4s
+      vendorServiceCB:
+        timeout-duration: 6s
+      orderServiceCB:
+        timeout-duration: 6s
+
+spring:
+  application:
+    name: api-gateway
+  cloud:
+    gateway:
+      server:
+        webmvc:
+          routes:
+            # Admin zones live in order-service. This route MUST come before auth-service
+            # (which claims the rest of /api/v1/admin/**). Spring's RouteProperties has an
+            # int `order` field (default 0; lower wins by Spring convention), so -10 is
+            # belt + braces alongside the list position.
+            - id: admin-zones
+              uri: ${ORDER_SERVICE_URL:http://localhost:8083}
+              order: -10
+              predicates:
+                - Path=/api/v1/admin/zones/**
+              filters:
+                - name: CircuitBreaker
+                  args:
+                    id: orderServiceCB
+                    fallbackUri: forward:/fallback/order-service
+
+            - id: auth-service
+              uri: ${AUTH_SERVICE_URL:http://localhost:8081}
+              predicates:
+                - Path=/api/v1/auth/**,/api/v1/verification/**,/api/v1/agreements/**,/api/v1/admin/**,/.well-known/jwks.json
+              filters:
+                - name: CircuitBreaker
+                  args:
+                    id: authServiceCB
+                    fallbackUri: forward:/fallback/auth-service
+
+            - id: vendor-service
+              uri: ${VENDOR_SERVICE_URL:http://localhost:8082}
+              predicates:
+                - Path=/api/v1/restaurants/**
+              filters:
+                - name: CircuitBreaker
+                  args:
+                    id: vendorServiceCB
+                    fallbackUri: forward:/fallback/vendor-service
+
+            - id: order-service
+              uri: ${ORDER_SERVICE_URL:http://localhost:8083}
+              predicates:
+                - Path=/api/v1/orders/**,/api/v1/zones/**
+              filters:
+                - name: CircuitBreaker
+                  args:
+                    id: orderServiceCB
+                    fallbackUri: forward:/fallback/order-service
+
+  security:
+    oauth2:
+      resourceserver:
+        jwt:
+          # Fetched live from Auth Server on every validation - no static key to keep in sync
+          jwk-set-uri: ${AUTH_SERVICE_URL:http://localhost:8081}/.well-known/jwks.json
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,prometheus
+  endpoint:
+    health:
+      probes:
+        enabled: true   # exposes /actuator/health/liveness and /actuator/health/readiness
+  health:
+    livenessstate:
+      enabled: true
+    readinessstate:
+      enabled: true

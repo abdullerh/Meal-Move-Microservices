@@ -1,0 +1,69 @@
+-- Can do anything an ADMIN can, across every service. Granted the same way any role is granted:
+-- PUT /api/v1/admin/users/{id}/roles/SUPERADMIN by an existing admin. No new endpoint needed.
+INSERT INTO roles (name) VALUES ('SUPERADMIN');
+--
+-- ALTER TABLE otp_codes
+--     DROP CONSTRAINT otp_codes_user_id_fkey;
+--
+-- ALTER TABLE refresh_tokens
+--     DROP CONSTRAINT refresh_tokens_replaced_by_fkey;
+--
+-- ALTER TABLE refresh_tokens
+--     DROP CONSTRAINT refresh_tokens_user_id_fkey;
+--
+-- ALTER TABLE role_audit_log
+--     DROP CONSTRAINT role_audit_log_performed_by_fkey;
+--
+-- ALTER TABLE role_audit_log
+--     DROP CONSTRAINT role_audit_log_role_name_fkey;
+--
+-- ALTER TABLE role_audit_log
+--     DROP CONSTRAINT role_audit_log_user_id_fkey;
+--
+-- ALTER TABLE users_role
+--     DROP CONSTRAINT users_role_assigned_by_fkey;
+--
+-- ALTER TABLE verification_requests
+--     DROP CONSTRAINT verification_requests_reviewed_by_fkey;
+--
+-- CREATE SEQUENCE IF NOT EXISTS revinfo_seq START WITH 1 INCREMENT BY 50;
+--
+-- CREATE TABLE revchanges
+-- (
+--     rev        BIGINT NOT NULL,
+--     entityname VARCHAR(255)
+-- );
+--
+-- CREATE TABLE revinfo
+-- (
+--     rev      BIGINT NOT NULL,
+--     revtstmp BIGINT,
+--     CONSTRAINT pk_revinfo PRIMARY KEY (rev)
+-- );
+--
+-- ALTER TABLE verification_requests
+--     ADD vehicle_type VARCHAR(15);
+--
+-- ALTER TABLE users
+--     ADD CONSTRAINT uc_users_email UNIQUE (email);
+--
+-- ALTER TABLE users
+--     ADD CONSTRAINT uc_users_phone UNIQUE (phone);
+--
+-- ALTER TABLE revchanges
+--     ADD CONSTRAINT fk_revchanges_on_default_tracking_modified_entities_changelog FOREIGN KEY (rev) REFERENCES revinfo (rev);
+--
+-- ALTER TABLE roles
+--     ALTER COLUMN name TYPE VARCHAR(255) USING (name::VARCHAR(255));
+--
+-- ALTER TABLE users_role
+--     ALTER COLUMN role_name TYPE VARCHAR(255) USING (role_name::VARCHAR(255));
+--
+-- ALTER TABLE verification_requests
+--     ALTER COLUMN role_name TYPE VARCHAR(255) USING (role_name::VARCHAR(255));
+--
+-- ALTER TABLE users
+--     ALTER COLUMN version DROP NOT NULL;
+--
+-- ALTER TABLE verification_requests
+--     ALTER COLUMN version DROP NOT NULL;

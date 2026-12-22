@@ -1,0 +1,88 @@
+# Meal Move — project briefing for Claude Code
+
+Meal Move is a food-delivery platform (Nigeria) built as Spring Boot microservices in one Maven multi-module repo.
+I'm learning as I build: explain what code does and how it connects to other classes, briefly.
+
+## How I want you to work
+- Give exact code, not vague advice. For small changes, show only the changed class/method (fewest tokens). For big multi-file changes, write the files.
+- Answer one-word questions in one word.
+- Be honest about uncertainty — say "I'm not sure" and verify against official docs instead of guessing. Several past bugs came from confidently wrong config syntax.
+- Review for real bugs (security, correctness) before calling something done. Flag cross-service gaps explicitly.
+- Keep the 8 fallacies of distributed computing in mind (network unreliable, latency non-zero, etc.).
+- Get it working first; performance tuning later.
+
+## The 10 Dos — always
+1. **Plan before writing code.** For any non-trivial task, explore the relevant code and present a short written plan before touching files.
+2. **Prove every claim with fresh output.** Before saying something is fixed or passes, run the build/tests now (`mvn -pl <module> verify` or the relevant test) and read the actual exit code and failure count.
+3. **State assumptions; ask when uncertain.** If requirements are ambiguous, stop and present options instead of guessing.
+4. **Make surgical, minimal changes.** Edit only the lines the current request needs.
+5. **Test first.** Write or update a failing test before the implementation, so the test suite is the objective check.
+6. **Push back on bad ideas.** Disagree when my request is flawed, and suggest a simpler alternative.
+7. **Fix root causes, not symptoms.** Find why it broke; no temporary patches or workarounds.
+8. **Match existing conventions.** Follow this repo's architecture, package layout, naming and style (Lombok builders, records for DTOs, `GlobalExceptionHandler` + `ApiError`, etc.), even if you'd normally write it differently.
+9. **Hypothesis before debugging.** State what you think is broken and why before editing anything.
+10. **Small, sequential steps.** Break big tasks into small verifiable steps and pause for my review before committing or moving to the next stage.
+
+## The 10 Don'ts — never
+1. **Don't claim "done" without verification.** No "tests should pass now", and no relying on results from earlier in the session.
+2. **Don't make silent decisions.** Never change API contracts, endpoint paths, file paths, DB schemas/migrations, Kafka topics/event shapes or architectural patterns without telling me first.
+3. **Don't touch unrelated code.** No cleanup, reformatting or refactoring of code that isn't part of the task.
+4. **Don't thrash in loops.** If a fix fails twice, stop, explain what you tried, and ask me.
+5. **Don't silence errors.** No `@SuppressWarnings` to hide real problems, no `@Disabled` or deleted tests, no `-DskipTests`, no swallowed exceptions to make the build green.
+6. **Don't add unrequested features.** No extra helpers, abstractions or bonus endpoints beyond what I asked.
+7. **Don't add dependencies without approval.** Ask before adding anything to a `pom.xml`.
+8. **Don't expose or hardcode secrets.** No plaintext credentials, keys or tokens in code or logs; use `${ENV_VAR:dev-default}` references. Never log JWTs or passwords.
+9. **Don't run destructive commands or auto-commit.** No deleting files, `git reset --hard`, force-pushes, dropping databases or committing without my explicit approval. Never edit an already-applied Flyway migration — add a new one.
+10. **Don't guess business logic.** Never invent domain rules, compliance requirements or edge-case behaviour that isn't documented here or in the code — ask me.
+
+## Stack
+- Java 23 (not 25 — my environment), Spring Boot 4.1.0, Spring Cloud 2025.1.2, Maven, Lombok
+- Spring MVC everywhere (blocking), incl. Spring Cloud Gateway Server **MVC** (not reactive)
+- PostgreSQL 17, one DB per service: auth_db, vendor_db, order_db, payment_db, customer_db, dispatch_db. Dev creds: `mealmove` / `mealmove_dev`
+- Flyway migrations, `ddl-auto: validate`
+- Kafka 4 in KRaft mode (no Zookeeper), Kafka UI on :8090. Spring Kafka 4 uses `JacksonJsonSerializer`/`JacksonJsonDeserializer` (Jackson 3) — keep this consistent across services
+- MinIO (S3-compatible, AWS SDK v2) for documents via presigned URLs
+- Infra: `infra/docker-compose.yml`
+
+## Services and ports
+| Service | Port | Status |
+|---|---|---|
+| gateway | 8080 | done |
+| auth-server | 8081 | done |
+| vendor-service | 8082 | done |
+| order-service | 8083 | done (with known gaps below) |
+| payment-service (Paystack) | — | next / not built |
+| dispatch-service | — | not built |
+| customer-experience-service | — | not built |
+
+Service URLs come from env vars with localhost defaults, e.g. `${VENDOR_SERVICE_URL:http://localhost:8082}`. No Eureka/Consul — one instance per service, Docker Compose DNS later. Don't add service discovery unless I ask.
+
+## Design decisions (don't undo without asking)
+- **Auth**: JWT signed with RSA, JWKS at `/.well-known/jwks.json`. Every service is a resource server; `roles` claim → `ROLE_*` authorities.
+- **Roles**: CUSTOMER, VENDOR, RIDER, ADMIN, SUPERADMIN. Tables: users, users_role (join), roles, role_audit_log (append-only, trigger-enforced).
+- SUPERADMIN is widened explicitly (`hasAnyRole('ADMIN','SUPERADMIN')`), NOT via RoleHierarchy.
+- Refresh tokens: hashed, rotated every use, token families with reuse detection. Vendor/admin refresh lifetime = 1 day. Failed logins: lock after 4.
+- Role/suspension changes take effect on next token refresh.
+- Vendors and riders apply for their role and wait for admin approval (verification_requests). Levels: BASIC (small vendors, e.g. students without CAC/health certificate) and STANDARD (registered businesses).
+- Riders: no vehicle registration needed. MOTORCYCLE riders need only NIN; CAR riders also need a driver's licence.
+- Agreements: vendors are liable for food spoilage not caused by the rider; riders liable when at fault. Applicants must read current terms (public `GET /api/v1/agreements/current/{type}`).
+- Restaurant staff: owners add staff without extra checks. Ownership checks use `@PreAuthorize("@restaurantAccess.isStaff(#restaurantId, authentication)")` / `isOwner`.
+- Every SecurityConfig uses `.anonymous(AbstractHttpConfigurer::disable)` (stateless; prevents anonymous tokens passing `.authenticated()`).
+- Gateway: Resilience4j circuit breakers per route (nested YAML form: `- name: CircuitBreaker` / `args: {name, fallbackUri: forward:/fallback/...}`), `/fallback/**` is `permitAll`, FallbackController returns 503 JSON.
+- Service-to-service HTTP: `RestClient`, forwarding the caller's own Bearer token (no service credentials yet).
+- Kafka for async events; REST for synchronous queries.
+- Each service has a `GlobalExceptionHandler` returning `ApiError`; include a handler for `MethodArgumentTypeMismatchException` (→ 400).
+
+## Known open items
+1. order-service: RIDER status updates have no per-order check yet — needs Dispatch's rider-assignment data.
+2. order-service: `OrderItem` does not persist `variantId`; price validation uses it but the record is lost after save. Needs a new migration + entity field before payment reconciliation.
+3. order-service: no tests yet.
+
+## Frontend TODO
+- Show a 20-minute payment countdown on checkout, using `OrderResponse.paymentExpiresAt` (server-side source of truth; frontend only displays it).
+- Before cancelling an `ACCEPTED` order, show a clear warning that the customer won't get their money back. Also explain the cancellation policy at checkout. The cancel endpoint requires `?confirmForfeit=true` once the order is `ACCEPTED`; without it the server returns 409 `FORFEIT_CONFIRMATION_REQUIRED` so a mistaken tap can never cost money.
+- Notify vendors and staff when an order is rejected, and who rejected it. Use `GET /api/v1/orders/restaurants/{restaurantId}/history` (any staff member) — it includes `changedBy`, `changedByRole`, and `reason`.
+- Give vendors a pause button with 15/30/60-minute options and a visible "Paused until 8:40pm" banner. Backing endpoints: `PATCH /api/v1/restaurants/{id}/pause?minutes=15|30|60` and `PATCH /api/v1/restaurants/{id}/resume`. Gate "take new order" UI on `RestaurantResponse.acceptingOrders`, not `open`.
+
+## Build order
+infra → auth-server → gateway → vendor-service → order-service → **payment-service (next)** → dispatch-service → customer-experience-service

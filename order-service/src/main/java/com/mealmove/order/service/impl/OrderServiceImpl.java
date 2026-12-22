@@ -1,0 +1,375 @@
+package com.mealmove.order.service.impl;
+
+import com.mealmove.order.client.MenuItemSnapshot;
+import com.mealmove.order.client.RestaurantSnapshot;
+import com.mealmove.order.client.VendorManagementClient;
+import com.mealmove.order.config.PaymentProperties;
+import com.mealmove.order.dto.request.CreateOrderRequest;
+import com.mealmove.order.dto.response.OrderResponse;
+import com.mealmove.order.dto.response.OrderStatusHistoryResponse;
+import com.mealmove.order.enums.ActorRole;
+import com.mealmove.order.enums.OrderStatus;
+import com.mealmove.order.enums.PaymentStatus;
+import com.mealmove.order.event.OrderStatusChangedEvent;
+import com.mealmove.order.event.RefundRequestedEvent;
+import com.mealmove.order.model.CustomerOrder;
+import com.mealmove.order.model.OrderItem;
+import com.mealmove.order.model.OrderStatusHistory;
+import com.mealmove.order.repository.OrderRepository;
+import com.mealmove.order.repository.OrderStatusHistoryRepository;
+import com.mealmove.order.service.CreateOrderResult;
+import com.mealmove.order.service.ForfeitConfirmationRequiredException;
+import com.mealmove.order.service.IdempotencyKeyReusedException;
+import com.mealmove.order.service.IllegalOrderTransitionException;
+import com.mealmove.order.service.OrderNotFoundException;
+import com.mealmove.order.service.OrderService;
+import com.mealmove.order.service.OrderValidationException;
+import java.math.BigDecimal;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.time.Instant;
+import java.util.HexFormat;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.UUID;
+import java.util.function.Function;
+import java.util.stream.Collectors;
+import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.context.ApplicationEventPublisher;
+import org.springframework.context.annotation.Lazy;
+import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.security.oauth2.jwt.Jwt;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+@Service
+@RequiredArgsConstructor
+public class OrderServiceImpl implements OrderService {
+    private static final BigDecimal DELIVERY_FEE = BigDecimal.ZERO;
+
+    private final OrderRepository repository;
+    private final OrderStatusHistoryRepository historyRepository;
+    private final ApplicationEventPublisher eventPublisher;
+    private final VendorManagementClient vendorClient;
+    private final PaymentProperties paymentProperties;
+    /** Self-reference so persistNew() goes through the proxy and @Transactional actually applies. */
+    @Autowired @Lazy private OrderServiceImpl self;
+
+    @Override
+    public CreateOrderResult create(UUID customerId, UUID idempotencyKey, byte[] rawBody, CreateOrderRequest request) {
+        String hash = sha256Hex(rawBody);
+        Optional<CreateOrderResult> replay = self.tryReplay(customerId, idempotencyKey, hash);
+        if (replay.isPresent()) {
+            return replay.get();
+        }
+        try {
+            CustomerOrder saved = self.persistNew(customerId, idempotencyKey, hash, request);
+            return new CreateOrderResult(toResponse(saved), false);
+        } catch (DataIntegrityViolationException dup) {
+            // Lost the race with a concurrent duplicate. Re-read and treat as a replay.
+            return self.tryReplay(customerId, idempotencyKey, hash).orElseThrow(() -> dup);
+        }
+    }
+
+    /** Reads the existing order (if any) and builds its response within the same transaction so lazy items load. */
+    @Transactional(readOnly = true)
+    public Optional<CreateOrderResult> tryReplay(UUID customerId, UUID idempotencyKey, String hash) {
+        return repository.findByCustomerIdAndIdempotencyKey(customerId, idempotencyKey)
+                .map(existing -> {
+                    if (!existing.getRequestHash().equals(hash)) {
+                        throw new IdempotencyKeyReusedException(
+                                "This Idempotency-Key was used with a different request body");
+                    }
+                    return new CreateOrderResult(toResponse(existing), true);
+                });
+    }
+
+    private static String sha256Hex(byte[] body) {
+        try {
+            return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(body));
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException("SHA-256 unavailable", e);
+        }
+    }
+
+    @Transactional
+    public CustomerOrder persistNew(UUID customerId, UUID idempotencyKey, String requestHash, CreateOrderRequest request) {
+        RestaurantSnapshot restaurant = vendorClient.fetchRestaurant(request.restaurantId());
+        if (!restaurant.acceptingOrders()) {
+            throw new OrderValidationException("This restaurant isn't accepting orders right now");
+        }
+
+        Map<UUID, MenuItemSnapshot> menu = vendorClient.fetchMenuItems(request.restaurantId()).stream()
+                .collect(Collectors.toMap(MenuItemSnapshot::id, Function.identity()));
+
+        BigDecimal subtotal = BigDecimal.ZERO;
+        CustomerOrder order = CustomerOrder.builder()
+                .customerId(customerId)
+                .restaurantId(request.restaurantId())
+                .idempotencyKey(idempotencyKey)
+                .requestHash(requestHash)
+                .deliveryAddress(request.deliveryAddress())
+                .customerNote(request.customerNote())
+                .status(OrderStatus.AWAITING_PAYMENT)
+                .paymentStatus(PaymentStatus.UNPAID)
+                .deliveryFee(DELIVERY_FEE)
+                .build();
+
+        for (CreateOrderRequest.Item item : request.items()) {
+            MenuItemSnapshot menuItem = menu.get(item.menuItemId());
+            if (menuItem == null) {
+                throw new OrderValidationException("'" + item.itemName() + "' isn't on this restaurant's menu");
+            }
+            if (!menuItem.available()) {
+                throw new OrderValidationException(menuItem.name() + " is currently unavailable");
+            }
+            BigDecimal expectedPrice;
+            if (menuItem.hasVariants()) {
+                if (item.variantId() == null) {
+                    throw new OrderValidationException(menuItem.name() + " requires a variant selection");
+                }
+                expectedPrice = menuItem.findVariant(item.variantId())
+                        .orElseThrow(() -> new OrderValidationException(
+                                "Selected variant is no longer available for " + menuItem.name()))
+                        .price();
+            } else {
+                if (item.variantId() != null) {
+                    throw new OrderValidationException(menuItem.name() + " has no variants");
+                }
+                expectedPrice = menuItem.basePrice();
+            }
+            if (expectedPrice.compareTo(item.unitPrice()) != 0) {
+                throw new OrderValidationException("Price for " + menuItem.name() + " has changed - please refresh your cart");
+            }
+
+            BigDecimal lineTotal = item.unitPrice().multiply(BigDecimal.valueOf(item.quantity()));
+            subtotal = subtotal.add(lineTotal);
+            order.addItem(OrderItem.builder()
+                    .menuItemId(menuItem.id())
+                    .itemName(menuItem.name())
+                    .quantity(item.quantity())
+                    .unitPrice(item.unitPrice())
+                    .lineTotal(lineTotal)
+                    .build());
+        }
+
+        order.setSubtotal(subtotal);
+        order.setTotal(subtotal.add(DELIVERY_FEE));
+        CustomerOrder saved = repository.save(order);
+        recordHistory(saved, null, saved.getStatus(), customerId, ActorRole.CUSTOMER, null);
+        publishStatusChanged(saved);
+        return saved;
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public OrderResponse get(UUID customerId, UUID orderId) {
+        return toResponse(loadForCustomer(customerId, orderId));
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public List<OrderResponse> listCustomer(UUID customerId) {
+        return repository.findByCustomerIdOrderByCreatedAtDesc(customerId).stream()
+                .map(this::toResponse)
+                .toList();
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public List<OrderResponse> listRestaurant(UUID restaurantId) {
+        // Vendors never see AWAITING_PAYMENT: those orders may still be cancelled by the timeout
+        // job if the customer never completes payment, and a vendor shouldn't act on an un-paid order.
+        return repository.findByRestaurantIdAndStatusNotOrderByCreatedAtDesc(restaurantId, OrderStatus.AWAITING_PAYMENT)
+                .stream().map(this::toResponse).toList();
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public List<OrderStatusHistoryResponse> listRestaurantHistory(UUID restaurantId) {
+        return historyRepository.findByRestaurantId(restaurantId).stream()
+                .map(OrderStatusHistoryResponse::from)
+                .toList();
+    }
+
+    @Override
+    @Transactional
+    public OrderResponse cancel(UUID customerId, UUID orderId, boolean confirmForfeit) {
+        CustomerOrder order = loadForCustomer(customerId, orderId);
+        OrderStatus from = order.getStatus();
+        switch (from) {
+            case AWAITING_PAYMENT -> {
+                // Nothing was paid; just cancel.
+            }
+            case PLACED -> {
+                // Customer cancels after paying but before the vendor accepts: full refund, platform
+                // absorbs the Paystack fee.
+                if (order.getPaymentStatus() == PaymentStatus.PAID) {
+                    order.setPaymentStatus(PaymentStatus.REFUND_PENDING);
+                    eventPublisher.publishEvent(new RefundRequestedEvent(
+                            order.getId(), order.getTotal(),
+                            RefundRequestedEvent.Reason.CUSTOMER_CANCELLED_PLACED.name(),
+                            RefundRequestedEvent.FeeBearer.PLATFORM, Instant.now()));
+                }
+            }
+            case ACCEPTED -> {
+                // Vendor has already started arrangements. The money is forfeited to the vendor;
+                // no refund. Customer must explicitly confirm so a mis-tap can't cost them.
+                if (!confirmForfeit) {
+                    throw new ForfeitConfirmationRequiredException(
+                            "Cancelling now forfeits the payment to the vendor. Confirm to proceed.");
+                }
+                if (order.getPaymentStatus() == PaymentStatus.PAID) {
+                    order.setPaymentStatus(PaymentStatus.FORFEITED);
+                }
+            }
+            default -> throw new IllegalOrderTransitionException(
+                    "Orders in " + from + " can no longer be cancelled by the customer");
+        }
+        return changeStatus(order, OrderStatus.CANCELLED, customerId, ActorRole.CUSTOMER, null);
+    }
+
+    @Override
+    @Transactional
+    public OrderResponse updateStatus(Jwt jwt, UUID orderId, OrderStatus status, String reason) {
+        if (status == OrderStatus.REJECTED && (reason == null || reason.isBlank())) {
+            throw new OrderValidationException("A reason is required when rejecting an order");
+        }
+        CustomerOrder order = repository.findById(orderId).orElseThrow(OrderNotFoundException::new);
+
+        List<String> roles = jwt.getClaimAsStringList("roles");
+        boolean isVendor = roles != null && roles.contains("VENDOR");
+        boolean isSuperadmin = roles != null && roles.contains("SUPERADMIN");
+        ActorRole actorRole = isSuperadmin ? ActorRole.SUPERADMIN : ActorRole.VENDOR;
+        UUID actorId = UUID.fromString(jwt.getSubject());
+
+        if (isVendor && !isSuperadmin) {
+            String bearer = "Bearer " + jwt.getTokenValue();
+            if (!vendorClient.isCallerStaffAt(bearer, order.getRestaurantId())) {
+                throw new OrderValidationException("You're not staff at this order's restaurant");
+            }
+        }
+        // Rider assignment is not available until Dispatch owns that relationship.
+        return applyTransition(order, status, actorId, actorRole, reason);
+    }
+
+    private OrderResponse applyTransition(CustomerOrder order, OrderStatus status,
+                                          UUID actorId, ActorRole actorRole, String reason) {
+        boolean allowed = switch (order.getStatus()) {
+            // AWAITING_PAYMENT only moves via payment events or the timeout job, not this endpoint.
+            case AWAITING_PAYMENT -> false;
+            case PLACED -> status == OrderStatus.ACCEPTED || status == OrderStatus.REJECTED;
+            case ACCEPTED -> status == OrderStatus.PREPARING;
+            case PREPARING -> status == OrderStatus.READY_FOR_PICKUP;
+            case READY_FOR_PICKUP -> status == OrderStatus.PICKED_UP;
+            case PICKED_UP -> status == OrderStatus.DELIVERED;
+            case DELIVERED, CANCELLED, REJECTED -> false;
+        };
+        if (!allowed) {
+            throw new IllegalOrderTransitionException("Order cannot move from " + order.getStatus() + " to " + status);
+        }
+        // Rejecting a paid order means a full refund with the vendor absorbing the Paystack fee.
+        // The vendor pays via deductions from future payouts (payment-service handles that).
+        if (status == OrderStatus.REJECTED && order.getPaymentStatus() == PaymentStatus.PAID) {
+            order.setPaymentStatus(PaymentStatus.REFUND_PENDING);
+            eventPublisher.publishEvent(new RefundRequestedEvent(
+                    order.getId(), order.getTotal(),
+                    RefundRequestedEvent.Reason.VENDOR_REJECTED.name(),
+                    RefundRequestedEvent.FeeBearer.VENDOR, Instant.now()));
+        }
+        return changeStatus(order, status, actorId, actorRole, reason);
+    }
+
+    /**
+     * Idempotent: duplicate payment-succeeded events do nothing. Only flips the order to PLACED
+     * when it is still AWAITING_PAYMENT. If the order was already cancelled by the timeout job,
+     * the caller (payment listener) sees the no-op flag and issues a late-payment refund.
+     */
+    @Transactional
+    public boolean markPaid(UUID orderId) {
+        CustomerOrder order = repository.findById(orderId).orElseThrow(OrderNotFoundException::new);
+        if (order.getStatus() != OrderStatus.AWAITING_PAYMENT) return false;
+        order.setPaymentStatus(PaymentStatus.PAID);
+        changeStatus(order, OrderStatus.PLACED, null, ActorRole.SYSTEM, "payment-succeeded");
+        return true;
+    }
+
+    /** Idempotent: only AWAITING_PAYMENT is affected. */
+    @Transactional
+    public void markPaymentFailed(UUID orderId) {
+        CustomerOrder order = repository.findById(orderId).orElseThrow(OrderNotFoundException::new);
+        if (order.getStatus() != OrderStatus.AWAITING_PAYMENT) return;
+        order.setPaymentStatus(PaymentStatus.FAILED);
+        changeStatus(order, OrderStatus.CANCELLED, null, ActorRole.SYSTEM, "payment-failed");
+    }
+
+    /** Idempotent: REFUND_PENDING or PAID move to REFUNDED; anything else is a no-op. */
+    @Transactional
+    public void markRefunded(UUID orderId) {
+        CustomerOrder order = repository.findById(orderId).orElseThrow(OrderNotFoundException::new);
+        PaymentStatus p = order.getPaymentStatus();
+        if (p != PaymentStatus.REFUND_PENDING && p != PaymentStatus.PAID) return;
+        order.setPaymentStatus(PaymentStatus.REFUNDED);
+        // No status transition on a refund-completed - the order was already in its terminal state.
+    }
+
+    /**
+     * Requests a late-payment refund: payment arrived after the timeout job cancelled the order.
+     * The customer absorbs the Paystack fee (the window had closed on their side).
+     */
+    @Transactional
+    public void requestLatePaymentRefund(UUID orderId, BigDecimal amount) {
+        CustomerOrder order = repository.findById(orderId).orElseThrow(OrderNotFoundException::new);
+        // Guard against double-firing: only trigger if we haven't already asked for a refund.
+        if (order.getPaymentStatus() != PaymentStatus.UNPAID) return;
+        order.setPaymentStatus(PaymentStatus.REFUND_PENDING);
+        eventPublisher.publishEvent(new RefundRequestedEvent(
+                order.getId(), amount, RefundRequestedEvent.Reason.LATE_PAYMENT.name(),
+                RefundRequestedEvent.FeeBearer.CUSTOMER, Instant.now()));
+    }
+
+    /** Cancels an AWAITING_PAYMENT order that has run past its payment window. */
+    @Transactional
+    public void cancelExpired(UUID orderId) {
+        CustomerOrder order = repository.findById(orderId).orElseThrow(OrderNotFoundException::new);
+        if (order.getStatus() != OrderStatus.AWAITING_PAYMENT) return;
+        changeStatus(order, OrderStatus.CANCELLED, null, ActorRole.SYSTEM, "payment-timeout");
+    }
+
+    private OrderResponse changeStatus(CustomerOrder order, OrderStatus status,
+                                       UUID actorId, ActorRole actorRole, String reason) {
+        OrderStatus from = order.getStatus();
+        order.setStatus(status);
+        recordHistory(order, from, status, actorId, actorRole, reason);
+        publishStatusChanged(order);
+        return toResponse(order);
+    }
+
+    private void recordHistory(CustomerOrder order, OrderStatus from, OrderStatus to,
+                               UUID actorId, ActorRole actorRole, String reason) {
+        historyRepository.save(OrderStatusHistory.builder()
+                .orderId(order.getId())
+                .fromStatus(from)
+                .toStatus(to)
+                .changedBy(actorId)
+                .changedByRole(actorRole)
+                .reason(reason)
+                .build());
+    }
+
+    private void publishStatusChanged(CustomerOrder order) {
+        eventPublisher.publishEvent(new OrderStatusChangedEvent(order.getId(), order.getCustomerId(),
+                order.getRestaurantId(), order.getStatus(), order.getPaymentStatus(), Instant.now()));
+    }
+
+    private OrderResponse toResponse(CustomerOrder order) {
+        return OrderResponse.from(order, paymentProperties.timeout());
+    }
+
+    private CustomerOrder loadForCustomer(UUID customerId, UUID orderId) {
+        return repository.findByIdAndCustomerId(orderId, customerId)
+                .orElseThrow(OrderNotFoundException::new);
+    }
+}
