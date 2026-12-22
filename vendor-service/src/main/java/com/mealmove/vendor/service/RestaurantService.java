@@ -2,6 +2,8 @@ package com.mealmove.vendor.service;
 
 import com.mealmove.vendor.dto.request.AddStaffRequest;
 import com.mealmove.vendor.dto.request.CreateRestaurantRequest;
+import com.mealmove.vendor.dto.request.UpdateRestaurantLocationRequest;
+import com.mealmove.vendor.dto.request.UpdateRestaurantPackagingFeeRequest;
 import com.mealmove.vendor.dto.request.UpdateRestaurantRequest;
 import com.mealmove.vendor.dto.response.RestaurantResponse;
 import com.mealmove.vendor.dto.response.StaffResponse;
@@ -16,6 +18,10 @@ public interface RestaurantService {
     RestaurantResponse get(UUID restaurantId);
 
     RestaurantResponse update(UUID restaurantId, UpdateRestaurantRequest request);
+
+    RestaurantResponse setLocation(UUID restaurantId, UpdateRestaurantLocationRequest request);
+
+    RestaurantResponse setPackagingFee(UUID restaurantId, UpdateRestaurantPackagingFeeRequest request);
 
     RestaurantResponse setOpen(UUID restaurantId, boolean open);
 

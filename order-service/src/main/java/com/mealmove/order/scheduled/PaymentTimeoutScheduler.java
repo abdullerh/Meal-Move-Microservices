@@ -10,6 +10,7 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
+import java.time.Clock;
 import java.time.Instant;
 import java.util.List;
 
@@ -26,10 +27,11 @@ public class PaymentTimeoutScheduler {
     private final OrderRepository repository;
     private final OrderServiceImpl orderService;
     private final PaymentProperties paymentProperties;
+    private final Clock clock;
 
     @Scheduled(fixedDelayString = "${mealmove.payment.sweep-interval:60000}")
     public void cancelExpired() {
-        Instant cutoff = Instant.now().minus(paymentProperties.timeout());
+        Instant cutoff = clock.instant().minus(paymentProperties.timeout());
         List<CustomerOrder> expired = repository.findByStatusAndCreatedAtBefore(
                 OrderStatus.AWAITING_PAYMENT, cutoff);
         if (expired.isEmpty()) return;

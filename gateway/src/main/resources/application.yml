@@ -40,15 +40,15 @@ spring:
       server:
         webmvc:
           routes:
-            # Admin zones live in order-service. This route MUST come before auth-service
-            # (which claims the rest of /api/v1/admin/**). Spring's RouteProperties has an
-            # int `order` field (default 0; lower wins by Spring convention), so -10 is
-            # belt + braces alongside the list position.
+            # Admin zones and admin pricing both live in order-service. This route MUST come
+            # before auth-service (which claims the rest of /api/v1/admin/**). Spring's
+            # RouteProperties has an int `order` field (default 0; lower wins by Spring
+            # convention), so -10 is belt + braces alongside the list position.
             - id: admin-zones
               uri: ${ORDER_SERVICE_URL:http://localhost:8083}
               order: -10
               predicates:
-                - Path=/api/v1/admin/zones/**
+                - Path=/api/v1/admin/zones/**,/api/v1/admin/pricing/**
               filters:
                 - name: CircuitBreaker
                   args:

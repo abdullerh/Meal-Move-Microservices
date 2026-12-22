@@ -5,6 +5,7 @@ import lombok.*;
 import org.hibernate.annotations.CreationTimestamp;
 import org.hibernate.annotations.UpdateTimestamp;
 
+import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.UUID;
 
@@ -39,6 +40,16 @@ public class Restaurant {
 
     @Column(name = "paused_until")
     private Instant pausedUntil;
+
+    @Column(name = "latitude", precision = 9, scale = 7)
+    private BigDecimal latitude;
+
+    @Column(name = "longitude", precision = 10, scale = 7)
+    private BigDecimal longitude;
+
+    @Column(name = "packaging_fee", nullable = false, precision = 12, scale = 2)
+    @Builder.Default
+    private BigDecimal packagingFee = BigDecimal.ZERO;
 
     @Column(name = "created_by", nullable = false, updatable = false)
     private UUID createdBy;

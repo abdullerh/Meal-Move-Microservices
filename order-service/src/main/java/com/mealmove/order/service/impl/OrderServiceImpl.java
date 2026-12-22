@@ -13,8 +13,10 @@ import com.mealmove.order.enums.PaymentStatus;
 import com.mealmove.order.event.OrderStatusChangedEvent;
 import com.mealmove.order.event.RefundRequestedEvent;
 import com.mealmove.order.model.CustomerOrder;
+import com.mealmove.order.model.FeeBand;
 import com.mealmove.order.model.OrderItem;
 import com.mealmove.order.model.OrderStatusHistory;
+import com.mealmove.order.model.Zone;
 import com.mealmove.order.repository.OrderRepository;
 import com.mealmove.order.repository.OrderStatusHistoryRepository;
 import com.mealmove.order.service.CreateOrderResult;
@@ -24,9 +26,14 @@ import com.mealmove.order.service.IllegalOrderTransitionException;
 import com.mealmove.order.service.OrderNotFoundException;
 import com.mealmove.order.service.OrderService;
 import com.mealmove.order.service.OrderValidationException;
+import com.mealmove.order.service.PricingService;
+import com.mealmove.order.service.RestaurantLocationMissingException;
+import com.mealmove.order.service.ZoneService;
 import java.math.BigDecimal;
+import java.math.RoundingMode;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.time.Clock;
 import java.time.Instant;
 import java.util.HexFormat;
 import java.util.List;
@@ -47,13 +54,15 @@ import org.springframework.transaction.annotation.Transactional;
 @Service
 @RequiredArgsConstructor
 public class OrderServiceImpl implements OrderService {
-    private static final BigDecimal DELIVERY_FEE = BigDecimal.ZERO;
 
     private final OrderRepository repository;
     private final OrderStatusHistoryRepository historyRepository;
     private final ApplicationEventPublisher eventPublisher;
     private final VendorManagementClient vendorClient;
     private final PaymentProperties paymentProperties;
+    private final ZoneService zoneService;
+    private final PricingService pricingService;
+    private final Clock clock;
     /** Self-reference so persistNew() goes through the proxy and @Transactional actually applies. */
     @Autowired @Lazy private OrderServiceImpl self;
 
@@ -96,15 +105,23 @@ public class OrderServiceImpl implements OrderService {
 
     @Transactional
     public CustomerOrder persistNew(UUID customerId, UUID idempotencyKey, String requestHash, CreateOrderRequest request) {
+        // Zone check first: a wrong zone is the cheapest thing to catch and gives the most
+        // specific failure. The ZoneService call is one SELECT; no vendor-service hop.
+        Zone zone = zoneService.requireOpen(request.zoneCode());
+
         RestaurantSnapshot restaurant = vendorClient.fetchRestaurant(request.restaurantId());
         if (!restaurant.acceptingOrders()) {
             throw new OrderValidationException("This restaurant isn't accepting orders right now");
+        }
+        if (restaurant.latitude() == null || restaurant.longitude() == null) {
+            throw new RestaurantLocationMissingException(
+                    "This restaurant hasn't set its coordinates yet; it can't take orders until it does");
         }
 
         Map<UUID, MenuItemSnapshot> menu = vendorClient.fetchMenuItems(request.restaurantId()).stream()
                 .collect(Collectors.toMap(MenuItemSnapshot::id, Function.identity()));
 
-        BigDecimal subtotal = BigDecimal.ZERO;
+        BigDecimal foodSubtotal = BigDecimal.ZERO;
         CustomerOrder order = CustomerOrder.builder()
                 .customerId(customerId)
                 .restaurantId(request.restaurantId())
@@ -114,7 +131,11 @@ public class OrderServiceImpl implements OrderService {
                 .customerNote(request.customerNote())
                 .status(OrderStatus.AWAITING_PAYMENT)
                 .paymentStatus(PaymentStatus.UNPAID)
-                .deliveryFee(DELIVERY_FEE)
+                .zoneCode(zone.getCode())
+                .zoneName(zone.getName())
+                .customerLatitude(request.customerLatitude())
+                .customerLongitude(request.customerLongitude())
+                .deliveryFeeDiscount(BigDecimal.ZERO.setScale(2, RoundingMode.UNNECESSARY))
                 .build();
 
         for (CreateOrderRequest.Item item : request.items()) {
@@ -145,7 +166,7 @@ public class OrderServiceImpl implements OrderService {
             }
 
             BigDecimal lineTotal = item.unitPrice().multiply(BigDecimal.valueOf(item.quantity()));
-            subtotal = subtotal.add(lineTotal);
+            foodSubtotal = foodSubtotal.add(lineTotal);
             order.addItem(OrderItem.builder()
                     .menuItemId(menuItem.id())
                     .itemName(menuItem.name())
@@ -155,12 +176,41 @@ public class OrderServiceImpl implements OrderService {
                     .build());
         }
 
-        order.setSubtotal(subtotal);
-        order.setTotal(subtotal.add(DELIVERY_FEE));
+        BigDecimal distanceKm = haversineKm(restaurant.latitude(), restaurant.longitude(),
+                zone.getLatitude(), zone.getLongitude());
+        FeeBand band = pricingService.pickBand(distanceKm);
+        BigDecimal deliveryFee  = naira(band.getFee());
+        BigDecimal serviceFee   = pricingService.computeServiceFee(foodSubtotal);
+        BigDecimal packagingFee = naira(restaurant.packagingFee() == null ? BigDecimal.ZERO : restaurant.packagingFee());
+        BigDecimal total = naira(foodSubtotal
+                .add(packagingFee)
+                .add(deliveryFee)
+                .add(serviceFee)
+                .subtract(order.getDeliveryFeeDiscount()));
+
+        order.setSubtotal(foodSubtotal);
+        order.setDistanceKm(distanceKm);
+        order.setDeliveryFee(deliveryFee);
+        order.setServiceFee(serviceFee);
+        order.setPackagingFee(packagingFee);
+        order.setTotal(total);
+
         CustomerOrder saved = repository.save(order);
         recordHistory(saved, null, saved.getStatus(), customerId, ActorRole.CUSTOMER, null);
         publishStatusChanged(saved);
         return saved;
+    }
+
+    /** Great-circle distance in kilometres, rounded to 3 decimal places (same scale as fee_bands). */
+    private static BigDecimal haversineKm(BigDecimal lat1, BigDecimal lon1, BigDecimal lat2, BigDecimal lon2) {
+        double meters = ZoneService.haversineM(lat1.doubleValue(), lon1.doubleValue(),
+                lat2.doubleValue(), lon2.doubleValue());
+        return BigDecimal.valueOf(meters / 1000.0).setScale(3, RoundingMode.HALF_UP);
+    }
+
+    /** Money amounts in orders are stored with scale 2 but rounded to whole naira (HALF_UP). */
+    private static BigDecimal naira(BigDecimal amount) {
+        return amount.setScale(0, RoundingMode.HALF_UP).setScale(2, RoundingMode.UNNECESSARY);
     }
 
     @Override
@@ -211,7 +261,7 @@ public class OrderServiceImpl implements OrderService {
                     eventPublisher.publishEvent(new RefundRequestedEvent(
                             order.getId(), order.getTotal(),
                             RefundRequestedEvent.Reason.CUSTOMER_CANCELLED_PLACED.name(),
-                            RefundRequestedEvent.FeeBearer.PLATFORM, Instant.now()));
+                            RefundRequestedEvent.FeeBearer.PLATFORM, clock.instant()));
                 }
             }
             case ACCEPTED -> {
@@ -277,7 +327,7 @@ public class OrderServiceImpl implements OrderService {
             eventPublisher.publishEvent(new RefundRequestedEvent(
                     order.getId(), order.getTotal(),
                     RefundRequestedEvent.Reason.VENDOR_REJECTED.name(),
-                    RefundRequestedEvent.FeeBearer.VENDOR, Instant.now()));
+                    RefundRequestedEvent.FeeBearer.VENDOR, clock.instant()));
         }
         return changeStatus(order, status, actorId, actorRole, reason);
     }
@@ -327,7 +377,7 @@ public class OrderServiceImpl implements OrderService {
         order.setPaymentStatus(PaymentStatus.REFUND_PENDING);
         eventPublisher.publishEvent(new RefundRequestedEvent(
                 order.getId(), amount, RefundRequestedEvent.Reason.LATE_PAYMENT.name(),
-                RefundRequestedEvent.FeeBearer.CUSTOMER, Instant.now()));
+                RefundRequestedEvent.FeeBearer.CUSTOMER, clock.instant()));
     }
 
     /** Cancels an AWAITING_PAYMENT order that has run past its payment window. */
@@ -361,7 +411,7 @@ public class OrderServiceImpl implements OrderService {
 
     private void publishStatusChanged(CustomerOrder order) {
         eventPublisher.publishEvent(new OrderStatusChangedEvent(order.getId(), order.getCustomerId(),
-                order.getRestaurantId(), order.getStatus(), order.getPaymentStatus(), Instant.now()));
+                order.getRestaurantId(), order.getStatus(), order.getPaymentStatus(), clock.instant()));
     }
 
     private OrderResponse toResponse(CustomerOrder order) {

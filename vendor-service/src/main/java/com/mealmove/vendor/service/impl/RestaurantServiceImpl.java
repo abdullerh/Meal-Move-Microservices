@@ -2,6 +2,8 @@ package com.mealmove.vendor.service.impl;
 
 import com.mealmove.vendor.dto.request.AddStaffRequest;
 import com.mealmove.vendor.dto.request.CreateRestaurantRequest;
+import com.mealmove.vendor.dto.request.UpdateRestaurantLocationRequest;
+import com.mealmove.vendor.dto.request.UpdateRestaurantPackagingFeeRequest;
 import com.mealmove.vendor.dto.request.UpdateRestaurantRequest;
 import com.mealmove.vendor.dto.response.RestaurantResponse;
 import com.mealmove.vendor.dto.response.StaffResponse;
@@ -71,6 +73,23 @@ public class RestaurantServiceImpl implements RestaurantService {
         restaurant.setDescription(request.description());
         restaurant.setAddress(request.address());
         restaurant.setPhone(request.phone());
+        return toResponse(restaurant);
+    }
+
+    @Override
+    @Transactional
+    public RestaurantResponse setLocation(UUID restaurantId, UpdateRestaurantLocationRequest request) {
+        Restaurant restaurant = loadRestaurant(restaurantId);
+        restaurant.setLatitude(request.latitude());
+        restaurant.setLongitude(request.longitude());
+        return toResponse(restaurant);
+    }
+
+    @Override
+    @Transactional
+    public RestaurantResponse setPackagingFee(UUID restaurantId, UpdateRestaurantPackagingFeeRequest request) {
+        Restaurant restaurant = loadRestaurant(restaurantId);
+        restaurant.setPackagingFee(request.packagingFee());
         return toResponse(restaurant);
     }
 

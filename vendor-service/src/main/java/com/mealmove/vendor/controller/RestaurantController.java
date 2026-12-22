@@ -2,6 +2,8 @@ package com.mealmove.vendor.controller;
 
 import com.mealmove.vendor.dto.request.AddStaffRequest;
 import com.mealmove.vendor.dto.request.CreateRestaurantRequest;
+import com.mealmove.vendor.dto.request.UpdateRestaurantLocationRequest;
+import com.mealmove.vendor.dto.request.UpdateRestaurantPackagingFeeRequest;
 import com.mealmove.vendor.dto.request.UpdateRestaurantRequest;
 import com.mealmove.vendor.dto.response.RestaurantResponse;
 import com.mealmove.vendor.dto.response.StaffResponse;
@@ -43,6 +45,20 @@ public class RestaurantController {
     public RestaurantResponse update(@PathVariable UUID restaurantId,
                                      @Valid @RequestBody UpdateRestaurantRequest request) {
         return restaurantService.update(restaurantId, request);
+    }
+
+    @PatchMapping("/{restaurantId}/location")
+    @PreAuthorize("@restaurantAccess.isStaff(#restaurantId, authentication)")
+    public RestaurantResponse setLocation(@PathVariable UUID restaurantId,
+                                          @Valid @RequestBody UpdateRestaurantLocationRequest request) {
+        return restaurantService.setLocation(restaurantId, request);
+    }
+
+    @PatchMapping("/{restaurantId}/packaging-fee")
+    @PreAuthorize("@restaurantAccess.isStaff(#restaurantId, authentication)")
+    public RestaurantResponse setPackagingFee(@PathVariable UUID restaurantId,
+                                              @Valid @RequestBody UpdateRestaurantPackagingFeeRequest request) {
+        return restaurantService.setPackagingFee(restaurantId, request);
     }
 
     @PatchMapping("/{restaurantId}/open")

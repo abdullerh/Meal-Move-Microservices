@@ -13,6 +13,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
+import java.time.Clock;
 import java.time.LocalTime;
 import java.util.List;
 import java.util.Optional;
@@ -41,21 +42,41 @@ public class ZoneService {
 
     private final ZoneRepository zoneRepository;
     private final ZoneProperties zoneProperties;
+    private final Clock clock;
 
     @Transactional(readOnly = true)
     public List<ZoneResponse> listActive(Optional<ZoneCategory> category) {
-        LocalTime now = LocalTime.now(zoneProperties.timezone());
+        LocalTime now = LocalTime.now(clock);
         List<Zone> zones = category
                 .map(zoneRepository::findByActiveTrueAndCategoryOrderByCodeAsc)
                 .orElseGet(zoneRepository::findByActiveTrueOrderByCodeAsc);
         return zones.stream().map(z -> toResponse(z, now)).toList();
     }
 
+    /**
+     * Loads a zone for order creation, enforcing "exists, active, open now". 409 ZONE_CLOSED
+     * covers all three failure modes so the UI only needs one branch ("this zone can't take
+     * orders right now") rather than leaking the internal reason.
+     */
+    @Transactional(readOnly = true)
+    public Zone requireOpen(short code) {
+        Zone zone = zoneRepository.findById(code).orElseThrow(() ->
+                new ZoneClosedException("Zone " + code + " does not exist"));
+        if (!zone.isActive()) {
+            throw new ZoneClosedException("Zone " + code + " is inactive");
+        }
+        LocalTime now = LocalTime.now(clock);
+        if (!isOpenNow(zone.getOpensAt(), zone.getClosesAt(), now)) {
+            throw new ZoneClosedException("Zone " + code + " is closed right now");
+        }
+        return zone;
+    }
+
     @Transactional(readOnly = true)
     public NearestZoneResponse findNearest(BigDecimal latitude, BigDecimal longitude) {
         double lat = latitude.doubleValue();
         double lng = longitude.doubleValue();
-        LocalTime now = LocalTime.now(zoneProperties.timezone());
+        LocalTime now = LocalTime.now(clock);
 
         Zone nearest = null;
         double nearestM = Double.MAX_VALUE;
@@ -98,7 +119,7 @@ public class ZoneService {
                 .closesAt(request.closesAt())
                 .active(true)
                 .build());
-        return toResponse(saved, LocalTime.now(zoneProperties.timezone()));
+        return toResponse(saved, LocalTime.now(clock));
     }
 
     @Transactional
@@ -118,14 +139,14 @@ public class ZoneService {
         if (request.longitude() != null) zone.setLongitude(request.longitude());
         if (request.opensAt()   != null) zone.setOpensAt(request.opensAt());
         if (request.closesAt()  != null) zone.setClosesAt(request.closesAt());
-        return toResponse(zone, LocalTime.now(zoneProperties.timezone()));
+        return toResponse(zone, LocalTime.now(clock));
     }
 
     @Transactional
     public ZoneResponse setActive(short code, boolean active) {
         Zone zone = zoneRepository.findById(code).orElseThrow(() -> new ZoneNotFoundException(code));
         zone.setActive(active);
-        return toResponse(zone, LocalTime.now(zoneProperties.timezone()));
+        return toResponse(zone, LocalTime.now(clock));
     }
 
     // ---- helpers ----
@@ -151,7 +172,7 @@ public class ZoneService {
     }
 
     /** Great-circle distance in metres. */
-    static double haversineM(double lat1, double lon1, double lat2, double lon2) {
+    public static double haversineM(double lat1, double lon1, double lat2, double lon2) {
         double dLat = Math.toRadians(lat2 - lat1);
         double dLon = Math.toRadians(lon2 - lon1);
         double sinDLat = Math.sin(dLat / 2);

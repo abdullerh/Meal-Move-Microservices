@@ -1,13 +1,19 @@
 package com.mealmove.order.exception;
 
 import com.mealmove.order.dto.ApiError;
+import com.mealmove.order.service.FeeBandNotFoundException;
 import com.mealmove.order.service.ForfeitConfirmationRequiredException;
 import com.mealmove.order.service.IdempotencyKeyRequiredException;
 import com.mealmove.order.service.IdempotencyKeyReusedException;
 import com.mealmove.order.service.IllegalOrderTransitionException;
+import com.mealmove.order.service.InvalidFeeBandsException;
+import com.mealmove.order.service.NoFeeBandMatchedException;
 import com.mealmove.order.service.OrderNotFoundException;
 import com.mealmove.order.service.OrderValidationException;
 import com.mealmove.order.service.OutsideDeliveryAreaException;
+import com.mealmove.order.service.PricingConflictException;
+import com.mealmove.order.service.RestaurantLocationMissingException;
+import com.mealmove.order.service.ZoneClosedException;
 import com.mealmove.order.service.ZoneConflictException;
 import com.mealmove.order.service.ZoneNotFoundException;
 import lombok.extern.slf4j.Slf4j;
@@ -108,6 +114,30 @@ public class GlobalExceptionHandler {
     @ExceptionHandler(ZoneConflictException.class)
     ResponseEntity<ApiError> zoneConflict(ZoneConflictException ex) {
         return error(HttpStatus.CONFLICT, "ZONE_CONFLICT", ex.getMessage(), null);
+    }
+    @ExceptionHandler(ZoneClosedException.class)
+    ResponseEntity<ApiError> zoneClosed(ZoneClosedException ex) {
+        return error(HttpStatus.CONFLICT, "ZONE_CLOSED", ex.getMessage(), null);
+    }
+    @ExceptionHandler(RestaurantLocationMissingException.class)
+    ResponseEntity<ApiError> restaurantLocationMissing(RestaurantLocationMissingException ex) {
+        return error(HttpStatus.CONFLICT, "RESTAURANT_LOCATION_MISSING", ex.getMessage(), null);
+    }
+    @ExceptionHandler(FeeBandNotFoundException.class)
+    ResponseEntity<ApiError> feeBandNotFound(FeeBandNotFoundException ex) {
+        return error(HttpStatus.NOT_FOUND, "FEE_BAND_NOT_FOUND", ex.getMessage(), null);
+    }
+    @ExceptionHandler(NoFeeBandMatchedException.class)
+    ResponseEntity<ApiError> noFeeBandMatched(NoFeeBandMatchedException ex) {
+        return error(HttpStatus.CONFLICT, "PRICING_MISCONFIGURED", ex.getMessage(), null);
+    }
+    @ExceptionHandler(PricingConflictException.class)
+    ResponseEntity<ApiError> pricingConflict(PricingConflictException ex) {
+        return error(HttpStatus.CONFLICT, "PRICING_CONFLICT", ex.getMessage(), null);
+    }
+    @ExceptionHandler(InvalidFeeBandsException.class)
+    ResponseEntity<ApiError> invalidFeeBands(InvalidFeeBandsException ex) {
+        return error(HttpStatus.CONFLICT, "INVALID_FEE_BANDS", ex.getMessage(), null);
     }
     @ExceptionHandler(Exception.class)
     ResponseEntity<ApiError> handleAny(Exception ex) {

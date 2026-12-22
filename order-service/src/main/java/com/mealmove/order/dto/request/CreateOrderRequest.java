@@ -6,7 +6,15 @@ import java.math.BigDecimal;
 import java.util.List;
 import java.util.UUID;
 
+/**
+ * {@code zoneCode} is required - every order must land in a known delivery zone. Customer
+ * coordinates are optional (riders prefer them when available but the delivery_address is
+ * the fallback); they are never logged.
+ */
 public record CreateOrderRequest(@NotNull UUID restaurantId,
+                                 @NotNull Short zoneCode,
+                                 @DecimalMin("-90")  @DecimalMax("90")  BigDecimal customerLatitude,
+                                 @DecimalMin("-180") @DecimalMax("180") BigDecimal customerLongitude,
                                  @NotBlank @Size(max=500) String deliveryAddress,
                                  @Size(max=1000) String customerNote,
                                  @NotEmpty @Size(max=50) List<@Valid Item> items) {
