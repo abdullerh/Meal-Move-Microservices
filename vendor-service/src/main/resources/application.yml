@@ -29,12 +29,11 @@ spring:
     consumer:
       group-id: vendor-service
       key-deserializer: org.apache.kafka.common.serialization.StringDeserializer
-      value-deserializer: org.springframework.kafka.support.serializer.JacksonJsonDeserializer
+      # Listeners receive the raw envelope JSON and parse it themselves (EventEnvelope<T>) so
+      # they can read eventId for dedup and extract the typed payload - the same pattern
+      # order-service uses in PaymentEventListener.
+      value-deserializer: org.apache.kafka.common.serialization.StringDeserializer
       auto-offset-reset: earliest
-      properties:
-        spring.json.trusted.packages: com.mealmove.vendor.event
-        spring.json.value.default.type: com.mealmove.vendor.event.UserRoleChangedEvent
-        spring.json.use.type.headers: false
     # Observation on the listener side continues the producer's trace via the Kafka
     # traceparent header, so consumer-side logs carry the originating request's traceId.
     listener:
