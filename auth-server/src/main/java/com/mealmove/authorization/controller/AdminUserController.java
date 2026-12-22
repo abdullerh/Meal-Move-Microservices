@@ -2,6 +2,7 @@ package com.mealmove.authorization.controller;
 
 import com.mealmove.authorization.enums.RoleName;
 import com.mealmove.authorization.enums.UserStatus;
+import com.mealmove.authorization.exception.ApiException;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.Size;
@@ -10,6 +11,7 @@ import org.springframework.data.domain.Pageable;
 import org.springframework.data.web.PageableDefault;
 import com.mealmove.authorization.service.AdminService;
 import lombok.RequiredArgsConstructor;
+import org.springframework.http.HttpStatus;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.security.oauth2.jwt.Jwt;
@@ -70,7 +72,29 @@ public class AdminUserController {
         return adminService.changeRole(UUID.fromString(jwt.getSubject()), userId, role, request.reason(), false);
     }
 
+    /**
+     * Backfill helper for notification-service's contact directory. Either {@code userId}
+     * or {@code all=true} is required. Republishes the existing user-registered event; the
+     * consumer dedupes on envelope eventId so running this repeatedly is safe.
+     */
+    @PostMapping("/republish-registered")
+    @ResponseStatus(HttpStatus.ACCEPTED)
+    public RepublishResponse republishRegistered(@RequestParam(required = false) UUID userId,
+                                                 @RequestParam(required = false, defaultValue = "false") boolean all) {
+        if (userId == null && !all) {
+            throw ApiException.badRequest("USERID_OR_ALL_REQUIRED",
+                    "Provide userId or all=true");
+        }
+        if (userId != null) {
+            adminService.republishRegistered(userId);
+            return new RepublishResponse(1);
+        }
+        return new RepublishResponse(adminService.republishAllRegistered());
+    }
+
     public record ReasonRequest(@NotBlank @Size(max = 500) String reason) {}
+
+    public record RepublishResponse(int republished) {}
 
     /** Explicit response fields keep password hashes and other internal account data private. */
     public record AdminUserResponse(UUID id, String email, String phone, String fullName,

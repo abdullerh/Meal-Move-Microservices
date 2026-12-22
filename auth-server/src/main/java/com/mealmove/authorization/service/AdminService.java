@@ -3,6 +3,7 @@ package com.mealmove.authorization.service;
 import com.mealmove.authorization.controller.AdminUserController.AdminUserResponse;
 import com.mealmove.authorization.enums.*;
 import com.mealmove.authorization.event.AuthEventPublisher;
+import com.mealmove.authorization.event.UserRegisteredEvent;
 import com.mealmove.authorization.event.UserRoleChangedEvent;
 import com.mealmove.authorization.exception.ApiException;
 import com.mealmove.authorization.model.*;
@@ -77,6 +78,29 @@ public class AdminService {
             events.publish(new UserRoleChangedEvent(id, name.name(), action, actor, reason, null, Instant.now()));
         }
         return response(user);
+    }
+
+    /**
+     * Republishes {@link UserRegisteredEvent} for one user so notification-service can
+     * fill its contact directory. Safe to call repeatedly: the consumer dedupes on the
+     * envelope eventId, and the event carries contact fields (not secrets).
+     */
+    @Transactional
+    public void republishRegistered(UUID userId) {
+        User user = load(userId);
+        events.publish(new UserRegisteredEvent(
+                user.getId(), user.getEmail(), user.getPhone(), user.getFullName(), Instant.now()));
+    }
+
+    /** Backfill variant: republishes every user. One outbox row per user, one tx. */
+    @Transactional
+    public int republishAllRegistered() {
+        var all = users.findAll();
+        for (User u : all) {
+            events.publish(new UserRegisteredEvent(
+                    u.getId(), u.getEmail(), u.getPhone(), u.getFullName(), Instant.now()));
+        }
+        return all.size();
     }
 
     private void authorizeMutation(UUID actor) {

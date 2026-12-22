@@ -17,6 +17,7 @@ import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.TimeUnit;
 
 /**
@@ -32,6 +33,14 @@ public class OutboxRelay {
     private static final int BATCH_SIZE = 100;
     private static final long KAFKA_SEND_TIMEOUT_SECONDS = 5;
 
+    /**
+     * Event types whose payload carries a one-time code. After a successful send the row
+     * is deleted instead of stamped with {@code published_at}, so the code never sits in
+     * the audit trail waiting for the 7-day cleanup. Payment-service will add its own
+     * code-carrying types (e.g. payout-change-requested) to this set when it ships.
+     */
+    private static final Set<String> CODE_CARRYING_EVENTS = Set.of("VerificationCodeRequestedEvent");
+
     private final OutboxEventRepository repository;
     private final KafkaTemplate<String, String> kafkaTemplate;
     private final Tracer tracer;
@@ -45,8 +54,12 @@ public class OutboxRelay {
             try {
                 SendResult<String, String> result = sendInRestoredTrace(event);
                 logOutgoingHeadersIfDebug(event, result);
-                event.setPublishedAt(Instant.now());
-                event.setLastError(null);
+                if (CODE_CARRYING_EVENTS.contains(event.getEventType())) {
+                    repository.delete(event);
+                } else {
+                    event.setPublishedAt(Instant.now());
+                    event.setLastError(null);
+                }
             } catch (Exception ex) {
                 event.setAttempts(event.getAttempts() + 1);
                 event.setLastError(truncate(ex.toString()));
