@@ -23,6 +23,11 @@ resilience4j:
         failure-rate-threshold: 50
         wait-duration-in-open-state: 10s
         permitted-number-of-calls-in-half-open-state: 3
+      notificationServiceCB:
+        sliding-window-size: 10
+        failure-rate-threshold: 50
+        wait-duration-in-open-state: 10s
+        permitted-number-of-calls-in-half-open-state: 3
   timelimiter:
     instances:
       authServiceCB:
@@ -30,6 +35,8 @@ resilience4j:
       vendorServiceCB:
         timeout-duration: 6s
       orderServiceCB:
+        timeout-duration: 6s
+      notificationServiceCB:
         timeout-duration: 6s
 
 spring:
@@ -84,6 +91,16 @@ spring:
                   args:
                     id: orderServiceCB
                     fallbackUri: forward:/fallback/order-service
+
+            - id: notification-service
+              uri: ${NOTIFICATION_SERVICE_URL:http://localhost:8085}
+              predicates:
+                - Path=/api/v1/notifications/**
+              filters:
+                - name: CircuitBreaker
+                  args:
+                    id: notificationServiceCB
+                    fallbackUri: forward:/fallback/notification-service
 
   security:
     oauth2:

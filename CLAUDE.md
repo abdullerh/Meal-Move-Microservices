@@ -51,9 +51,13 @@ I'm learning as I build: explain what code does and how it connects to other cla
 | auth-server | 8081 | done |
 | vendor-service | 8082 | done |
 | order-service | 8083 | done (with known gaps below) |
-| payment-service (Paystack) | — | next / not built |
+| payment-service (Paystack) | 8084 | next / not built |
+| notification-service | 8085 | done (with known gaps below) |
 | dispatch-service | — | not built |
 | customer-experience-service | — | not built |
+
+## Dev inbox
+- Mailpit runs via `infra/docker-compose.yml`: SMTP on `localhost:1025`, web inbox + REST API at http://localhost:8025. In dev, both email and SMS notifications go here (SMS arrives as an email with subject `[SMS] +234…`).
 
 Service URLs come from env vars with localhost defaults, e.g. `${VENDOR_SERVICE_URL:http://localhost:8082}`. No Eureka/Consul — one instance per service, Docker Compose DNS later. Don't add service discovery unless I ask.
 
@@ -79,6 +83,7 @@ Service URLs come from env vars with localhost defaults, e.g. `${VENDOR_SERVICE_
 2. auth-server generates a new RSA signing key on every restart, which logs everyone out. Before deployment, load the key from a secret (env var or file) so it survives restarts.
 3. vendor-service: a VENDOR REVOKED event is currently skipped; revoking the role should remove or downgrade the vendor profile and badge.
 4. Kafka consumers drop malformed messages with a WARN; add a dead-letter topic before launch.
+5. auth-server doesn't publish a contact-changed event; if a user changes their email or phone, notification-service's directory goes stale.
 
 ## Frontend TODO
 - Show a 20-minute payment countdown on checkout, using `OrderResponse.paymentExpiresAt` (server-side source of truth; frontend only displays it).
@@ -87,4 +92,4 @@ Service URLs come from env vars with localhost defaults, e.g. `${VENDOR_SERVICE_
 - Give vendors a pause button with 15/30/60-minute options and a visible "Paused until 8:40pm" banner. Backing endpoints: `PATCH /api/v1/restaurants/{id}/pause?minutes=15|30|60` and `PATCH /api/v1/restaurants/{id}/resume`. Gate "take new order" UI on `RestaurantResponse.acceptingOrders`, not `open`.
 
 ## Build order
-infra → auth-server → gateway → vendor-service → order-service → **payment-service (next)** → dispatch-service → customer-experience-service
+infra → auth-server → gateway → vendor-service → order-service → notification-service → **payment-service (next)** → dispatch-service → customer-experience-service

@@ -44,6 +44,12 @@ public class FallbackController {
                 "The order service is temporarily unavailable. Please try again shortly.");
     }
 
+    @RequestMapping("/fallback/notification-service")
+    public ResponseEntity<Map<String, Object>> notificationServiceUnavailable() {
+        return build("NOTIFICATION_SERVICE_UNAVAILABLE",
+                "The notification service is temporarily unavailable. Please try again shortly.");
+    }
+
     private ResponseEntity<Map<String, Object>> build(String code, String message) {
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("timestamp", Instant.now().toString());
