@@ -93,3 +93,6 @@ Service URLs come from env vars with localhost defaults, e.g. `${VENDOR_SERVICE_
 
 ## Build order
 infra → auth-server → gateway → vendor-service → order-service → notification-service → **payment-service (next)** → dispatch-service → customer-experience-service
+
+## Payment-service plan
+The full multi-part plan for payment-service (prerequisites + 5 parts, Paystack test mode, port 8084) lives at [`docs/payment-service-plan.md`](docs/payment-service-plan.md). Read it before touching payment-service code.

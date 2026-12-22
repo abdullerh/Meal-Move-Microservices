@@ -111,6 +111,26 @@ class VendorProfileSyncListenerTest {
         verify(profileRepository, never()).save(any(VendorProfile.class));
     }
 
+    @Test
+    void backfillEventIsSkippedWithoutTouchingVendorProfile() {
+        UUID eventId = UUID.randomUUID();
+        UUID userId = UUID.randomUUID();
+        // Same shape as a real grant, but reason=BACKFILL: the admin backfill endpoint
+        // replays these for notification-service's directory and they must not create
+        // or re-level a vendor_profiles row.
+        UserRoleChangedEvent payload = new UserRoleChangedEvent(
+                userId, "VENDOR", "GRANTED", null, "BACKFILL", "STANDARD",
+                Instant.parse("2026-12-22T10:00:00Z"));
+        String raw = toJson(new EventEnvelope<>(eventId, "UserRoleChangedEvent",
+                Instant.parse("2026-12-22T10:00:00Z"), userId.toString(), payload));
+
+        listener.onUserRoleChanged(raw);
+
+        verify(processedEvents, never()).existsByEventId(any());
+        verify(processedEvents, never()).save(any(ProcessedEvent.class));
+        verify(profileRepository, never()).save(any(VendorProfile.class));
+    }
+
     private String toJson(EventEnvelope<UserRoleChangedEvent> envelope) {
         return objectMapper.writeValueAsString(envelope);
     }

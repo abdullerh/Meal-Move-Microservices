@@ -63,6 +63,15 @@ public class VendorProfileSyncListener {
                     envelope.eventId(), event.roleName(), event.action());
             return;
         }
+        // Backfill events are replayed GRANTEDs for directory rehydration (see
+        // auth-server's AdminService.republishRegistered). They must not create or
+        // re-level a vendor_profiles row, because trust_level is set once on the
+        // original approval and shouldn't move just because an admin ran a backfill.
+        if ("BACKFILL".equals(event.reason())) {
+            log.info("Skipping backfill user-role-changed event {} (userId={}, role={})",
+                    envelope.eventId(), event.userId(), event.roleName());
+            return;
+        }
         if (event.level() == null) {
             log.warn("user-role-changed event {} for VENDOR had no level - skipping sync", envelope.eventId());
             return;

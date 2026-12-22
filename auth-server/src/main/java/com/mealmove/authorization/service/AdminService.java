@@ -63,6 +63,11 @@ public class AdminService {
     @Transactional
     public AdminUserResponse changeRole(UUID actor, UUID id, RoleName name, String reason, boolean grant) {
         authorizeMutation(actor);
+        if ((name == RoleName.FINANCE || name == RoleName.SUPERADMIN)
+                && !load(actor).hasRole(RoleName.SUPERADMIN.name())) {
+            throw ApiException.forbidden("SUPERADMIN_PRIVILEGE_REQUIRED",
+                    "Only a SUPERADMIN can grant or revoke " + name);
+        }
         if (!grant && name == RoleName.ADMIN && actor.equals(id)) {
             throw ApiException.conflict("SELF_ADMIN_REVOCATION", "You cannot revoke your own ADMIN role");
         }
@@ -81,27 +86,49 @@ public class AdminService {
     }
 
     /**
-     * Republishes {@link UserRegisteredEvent} for one user so notification-service can
-     * fill its contact directory. Safe to call repeatedly: the consumer dedupes on the
-     * envelope eventId, and the event carries contact fields (not secrets).
+     * Republishes contact + role events for one user so notification-service can fill its
+     * directory and user_roles table. Safe to call repeatedly: the consumer dedupes on
+     * envelope eventId. Role events use {@code reason="BACKFILL"} so vendor-service skips
+     * them (it would otherwise create or re-level vendor_profiles for no reason).
+     *
+     * @return the number of role events emitted for this user
      */
     @Transactional
-    public void republishRegistered(UUID userId) {
+    public int republishRegistered(UUID userId) {
         User user = load(userId);
         events.publish(new UserRegisteredEvent(
                 user.getId(), user.getEmail(), user.getPhone(), user.getFullName(), Instant.now()));
+        return publishRolesFor(user);
     }
 
-    /** Backfill variant: republishes every user. One outbox row per user, one tx. */
+    /**
+     * Backfill variant: republishes every user's contact + role events. One outbox row per
+     * event, one tx. Returns the number of role events emitted (user count is the caller's
+     * to compute from the response shape).
+     */
     @Transactional
-    public int republishAllRegistered() {
+    public BackfillCounts republishAllRegistered() {
         var all = users.findAll();
+        int rolesPublished = 0;
         for (User u : all) {
             events.publish(new UserRegisteredEvent(
                     u.getId(), u.getEmail(), u.getPhone(), u.getFullName(), Instant.now()));
+            rolesPublished += publishRolesFor(u);
         }
-        return all.size();
+        return new BackfillCounts(all.size(), rolesPublished);
     }
+
+    private int publishRolesFor(User user) {
+        int count = 0;
+        for (String roleName : user.getRoleNames()) {
+            events.publish(new UserRoleChangedEvent(user.getId(), roleName, AuditAction.GRANTED,
+                    null, "BACKFILL", null, Instant.now()));
+            count++;
+        }
+        return count;
+    }
+
+    public record BackfillCounts(int usersRepublished, int rolesRepublished) {}
 
     private void authorizeMutation(UUID actor) {
         roles.lockAdminRole().orElseThrow(() -> new IllegalStateException("ADMIN role missing"));

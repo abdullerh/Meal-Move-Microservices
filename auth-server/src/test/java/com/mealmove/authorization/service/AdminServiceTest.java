@@ -90,4 +90,80 @@ class AdminServiceTest {
         service.changeRole(actor, target, RoleName.CUSTOMER, "again", true);
         verifyNoInteractions(audit, tokens, events);
     }
+
+    // --- FINANCE / SUPERADMIN privilege guard ---
+    // An ADMIN who does NOT also hold SUPERADMIN can't touch these two roles. The regression
+    // check below proves VENDOR is still free to grant.
+
+    @Test
+    void adminCannotGrantFinance() {
+        ApiException ex = assertThrows(ApiException.class,
+                () -> service.changeRole(actor, target, RoleName.FINANCE, "ops hire", true));
+        assertEquals("SUPERADMIN_PRIVILEGE_REQUIRED", ex.getCode());
+        verify(users, never()).findWithRolesById(target);
+        verifyNoInteractions(audit, tokens, events);
+    }
+
+    @Test
+    void adminCannotRevokeFinance() {
+        ApiException ex = assertThrows(ApiException.class,
+                () -> service.changeRole(actor, target, RoleName.FINANCE, "ops off-boarding", false));
+        assertEquals("SUPERADMIN_PRIVILEGE_REQUIRED", ex.getCode());
+        verify(users, never()).findWithRolesById(target);
+        verifyNoInteractions(audit, tokens, events);
+    }
+
+    @Test
+    void adminCannotGrantSuperadmin() {
+        ApiException ex = assertThrows(ApiException.class,
+                () -> service.changeRole(actor, target, RoleName.SUPERADMIN, "escalate", true));
+        assertEquals("SUPERADMIN_PRIVILEGE_REQUIRED", ex.getCode());
+        verify(users, never()).findWithRolesById(target);
+        verifyNoInteractions(audit, tokens, events);
+    }
+
+    @Test
+    void adminCannotRevokeSuperadmin() {
+        ApiException ex = assertThrows(ApiException.class,
+                () -> service.changeRole(actor, target, RoleName.SUPERADMIN, "demote", false));
+        assertEquals("SUPERADMIN_PRIVILEGE_REQUIRED", ex.getCode());
+        verify(users, never()).findWithRolesById(target);
+        verifyNoInteractions(audit, tokens, events);
+    }
+
+    @Test
+    void adminCanStillGrantVendor() {
+        Role vendor = mock(Role.class);
+        when(vendor.getName()).thenReturn("VENDOR");
+        when(roles.findById("VENDOR")).thenReturn(Optional.of(vendor));
+        when(users.findWithRolesById(target)).thenReturn(Optional.of(User.builder().id(target).build()));
+        assertTrue(service.changeRole(actor, target, RoleName.VENDOR, "approved", true)
+                .roles().contains(RoleName.VENDOR));
+        verify(audit).save(any());
+        verify(tokens).revokeAllForUser(target, RevocationReason.ROLE_CHANGED);
+        verify(events).publish(any(com.mealmove.authorization.event.UserRoleChangedEvent.class));
+    }
+
+    @Test
+    void superadminMayGrantFinance() {
+        // Actor holds both ADMIN (to satisfy authorizeMutation) and SUPERADMIN (to clear
+        // the new high-privilege guard). This is the SUPERADMIN operational pattern.
+        Role adminRole = mock(Role.class);
+        when(adminRole.getName()).thenReturn("ADMIN");
+        Role superadminRole = mock(Role.class);
+        when(superadminRole.getName()).thenReturn("SUPERADMIN");
+        User superadmin = User.builder().id(actor).status(UserStatus.ACTIVE).build();
+        superadmin.grantRole(adminRole, actor, "bootstrap");
+        superadmin.grantRole(superadminRole, actor, "escalate");
+        when(users.findWithRolesById(actor)).thenReturn(Optional.of(superadmin));
+
+        Role financeRole = mock(Role.class);
+        when(financeRole.getName()).thenReturn("FINANCE");
+        when(roles.findById("FINANCE")).thenReturn(Optional.of(financeRole));
+        when(users.findWithRolesById(target)).thenReturn(Optional.of(User.builder().id(target).build()));
+
+        assertTrue(service.changeRole(actor, target, RoleName.FINANCE, "controller hire", true)
+                .roles().contains(RoleName.FINANCE));
+        verify(events).publish(any(com.mealmove.authorization.event.UserRoleChangedEvent.class));
+    }
 }

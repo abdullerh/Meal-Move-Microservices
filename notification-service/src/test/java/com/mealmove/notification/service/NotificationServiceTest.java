@@ -4,6 +4,7 @@ import com.mealmove.notification.model.Channel;
 import com.mealmove.notification.model.DeliveryStatus;
 import com.mealmove.notification.model.Notification;
 import com.mealmove.notification.model.NotificationDelivery;
+import com.mealmove.notification.inbox.UserRoleRepository;
 import com.mealmove.notification.repository.NotificationDeliveryRepository;
 import com.mealmove.notification.repository.NotificationRepository;
 import org.junit.jupiter.api.BeforeEach;
@@ -26,12 +27,13 @@ class NotificationServiceTest {
 
     @Mock NotificationRepository notifications;
     @Mock NotificationDeliveryRepository deliveries;
+    @Mock UserRoleRepository userRoles;
 
     NotificationService service;
 
     @BeforeEach
     void setUp() {
-        service = new NotificationService(notifications, deliveries, new TemplateRenderer());
+        service = new NotificationService(notifications, deliveries, new TemplateRenderer(), userRoles);
     }
 
     @Test

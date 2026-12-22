@@ -1,5 +1,6 @@
 package com.mealmove.notification.service;
 
+import com.mealmove.notification.inbox.UserRoleRepository;
 import com.mealmove.notification.model.Channel;
 import com.mealmove.notification.model.DeliveryStatus;
 import com.mealmove.notification.model.Notification;
@@ -34,6 +35,7 @@ public class NotificationService {
     private final NotificationRepository notifications;
     private final NotificationDeliveryRepository deliveries;
     private final TemplateRenderer templates;
+    private final UserRoleRepository userRoles;
 
     /**
      * Creates one notification row and one delivery per requested channel. Destinations
@@ -94,5 +96,29 @@ public class NotificationService {
         Set<Channel> filtered = new java.util.LinkedHashSet<>(requested);
         filtered.remove(Channel.IN_APP);
         return filtered;
+    }
+
+    /**
+     * Fan-out variant: resolves an audience (users holding any of the given roles) to a
+     * distinct list of userIds, then creates one notification per user. Destination
+     * resolution happens at send time, as usual.
+     *
+     * @return the list of notification ids created, one per matched user
+     */
+    @Transactional
+    public List<UUID> createForAudience(Set<String> audienceRoles, String template,
+                                        Map<String, String> params, Set<Channel> channels) {
+        if (audienceRoles == null || audienceRoles.isEmpty()) {
+            log.warn("createForAudience called with no roles - nothing to send");
+            return List.of();
+        }
+        List<UUID> userIds = userRoles.findDistinctUserIdsByRoleNameIn(audienceRoles);
+        log.info("Fan-out audienceRoles={} -> {} user(s) template={}",
+                audienceRoles, userIds.size(), template);
+        List<UUID> notificationIds = new ArrayList<>(userIds.size());
+        for (UUID userId : userIds) {
+            notificationIds.add(create(userId, template, params, channels, null));
+        }
+        return notificationIds;
     }
 }

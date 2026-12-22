@@ -47,10 +47,19 @@ public class NotificationRequestedListener {
             return;
         }
         NotificationRequestedEvent event = envelope.payload();
-        if (event == null || event.userId() == null || event.template() == null
+        if (event == null || event.template() == null
                 || event.channels() == null || event.channels().isEmpty()) {
             log.warn("notification-requested envelope {} had an unusable payload - dropping",
                     envelope.eventId());
+            return;
+        }
+        boolean hasUserId = event.userId() != null;
+        boolean hasAudience = event.audienceRoles() != null && !event.audienceRoles().isEmpty();
+        if (hasUserId == hasAudience) {
+            // Exactly one of userId / audienceRoles must be set. Both-or-neither is a
+            // malformed request; dropping is preferable to picking a silent default.
+            log.warn("notification-requested envelope {} has {} userId AND audienceRoles - dropping",
+                    envelope.eventId(), hasUserId ? "both" : "neither");
             return;
         }
         try {
@@ -68,9 +77,16 @@ public class NotificationRequestedListener {
         }
         processedEvents.save(ProcessedEvent.builder().eventId(eventId).build());
 
-        log.info("Handled notification-requested: eventId={} userId={} template={} channels={}",
-                eventId, event.userId(), event.template(), event.channels());
-        notificationService.create(event.userId(), event.template(), event.params(),
-                event.channels(), null);
+        if (event.userId() != null) {
+            log.info("Handled notification-requested: eventId={} userId={} template={} channels={}",
+                    eventId, event.userId(), event.template(), event.channels());
+            notificationService.create(event.userId(), event.template(), event.params(),
+                    event.channels(), null);
+        } else {
+            log.info("Handled notification-requested: eventId={} audienceRoles={} template={} channels={}",
+                    eventId, event.audienceRoles(), event.template(), event.channels());
+            notificationService.createForAudience(event.audienceRoles(), event.template(),
+                    event.params(), event.channels());
+        }
     }
 }

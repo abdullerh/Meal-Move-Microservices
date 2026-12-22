@@ -73,9 +73,11 @@ public class AdminUserController {
     }
 
     /**
-     * Backfill helper for notification-service's contact directory. Either {@code userId}
-     * or {@code all=true} is required. Republishes the existing user-registered event; the
-     * consumer dedupes on envelope eventId so running this repeatedly is safe.
+     * Backfill helper for notification-service's directory tables. Either {@code userId}
+     * or {@code all=true} is required. Republishes the user-registered event AND one
+     * user-role-changed(GRANTED, reason="BACKFILL") event per role the user holds.
+     * The consumer dedupes on envelope eventId so running this repeatedly is safe, and
+     * vendor-service ignores BACKFILL events so no vendor_profiles rows are rewritten.
      */
     @PostMapping("/republish-registered")
     @ResponseStatus(HttpStatus.ACCEPTED)
@@ -86,15 +88,16 @@ public class AdminUserController {
                     "Provide userId or all=true");
         }
         if (userId != null) {
-            adminService.republishRegistered(userId);
-            return new RepublishResponse(1);
+            int roles = adminService.republishRegistered(userId);
+            return new RepublishResponse(1, roles);
         }
-        return new RepublishResponse(adminService.republishAllRegistered());
+        AdminService.BackfillCounts counts = adminService.republishAllRegistered();
+        return new RepublishResponse(counts.usersRepublished(), counts.rolesRepublished());
     }
 
     public record ReasonRequest(@NotBlank @Size(max = 500) String reason) {}
 
-    public record RepublishResponse(int republished) {}
+    public record RepublishResponse(int usersRepublished, int rolesRepublished) {}
 
     /** Explicit response fields keep password hashes and other internal account data private. */
     public record AdminUserResponse(UUID id, String email, String phone, String fullName,

@@ -12,6 +12,7 @@ import com.mealmove.authorization.enums.RoleName;
 import com.mealmove.authorization.enums.UserStatus;
 import com.mealmove.authorization.event.AuthEventPublisher;
 import com.mealmove.authorization.event.UserRegisteredEvent;
+import com.mealmove.authorization.event.UserRoleChangedEvent;
 import com.mealmove.authorization.exception.ApiException;
 import com.mealmove.authorization.model.Role;
 import com.mealmove.authorization.model.RoleAuditLog;
@@ -86,6 +87,11 @@ public class AuthServiceImpl implements AuthService {
         otpService.sendCode(user.getId(), OtpChannel.PHONE);
         eventPublisher.publish(new UserRegisteredEvent(
                 user.getId(), user.getEmail(), user.getPhone(), user.getFullName(), Instant.now()));
+        // The CUSTOMER role was granted inside this tx; publish the matching role-changed
+        // event so notification-service's user_roles table reflects every self-registration
+        // without needing the admin backfill endpoint to run first.
+        eventPublisher.publish(new UserRoleChangedEvent(user.getId(), customer.getName(),
+                AuditAction.GRANTED, null, "SELF_REGISTRATION", null, Instant.now()));
 
         return tokenService.issueSession(user, client);
     }

@@ -124,6 +124,9 @@ public class TokenServiceImpl implements TokenService {
                 .id(UUID.randomUUID().toString())
                 .claim("roles", sortedRoles)
                 .claim("status", user.getStatus().name())
+                // Payment-service needs the customer's email to initialise a Paystack transaction;
+                // claims-in-token saves a per-request lookup back to auth-server for every payment.
+                .claim("email", user.getEmail())
                 .build();
 
         JwsHeader header = JwsHeader.with(SignatureAlgorithm.RS256).keyId(rsaKey.getKeyID()).build();

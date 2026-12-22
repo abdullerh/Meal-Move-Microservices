@@ -3,12 +3,15 @@ package com.mealmove.authorization.bootstrap;
 import com.mealmove.authorization.enums.AuditAction;
 import com.mealmove.authorization.enums.RoleName;
 import com.mealmove.authorization.enums.UserStatus;
+import com.mealmove.authorization.event.AuthEventPublisher;
+import com.mealmove.authorization.event.UserRoleChangedEvent;
 import com.mealmove.authorization.model.Role;
 import com.mealmove.authorization.model.RoleAuditLog;
 import com.mealmove.authorization.model.User;
 import com.mealmove.authorization.repository.RoleAuditLogRepository;
 import com.mealmove.authorization.repository.RoleRepository;
 import com.mealmove.authorization.repository.UserRepository;
+import java.time.Instant;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.boot.ApplicationArguments;
@@ -35,6 +38,7 @@ public class AdminBootstrapRunner implements ApplicationRunner {
     private final RoleRepository roleRepository;
     private final RoleAuditLogRepository roleAuditLogRepository;
     private final PasswordEncoder passwordEncoder;
+    private final AuthEventPublisher eventPublisher;
 
     @Override
     @Transactional
@@ -71,6 +75,10 @@ public class AdminBootstrapRunner implements ApplicationRunner {
                     .action(AuditAction.GRANTED)
                     .reason("BOOTSTRAP")
                     .build());
+            // Same outbox hop as every other grant, so notification-service's user_roles
+            // table reflects the bootstrap admin without a separate backfill call.
+            eventPublisher.publish(new UserRoleChangedEvent(user.getId(), adminRole.getName(),
+                    AuditAction.GRANTED, null, "BOOTSTRAP", null, Instant.now()));
         }
 
         // Email only - never log the password, even though it came from an env var the operator set
