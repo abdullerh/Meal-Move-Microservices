@@ -8,6 +8,7 @@ import com.mealmove.order.service.IdempotencyKeyReusedException;
 import com.mealmove.order.service.IllegalOrderTransitionException;
 import com.mealmove.order.service.InvalidFeeBandsException;
 import com.mealmove.order.service.NoFeeBandMatchedException;
+import com.mealmove.order.service.NotRestaurantStaffException;
 import com.mealmove.order.service.OrderNotFoundException;
 import com.mealmove.order.service.OrderValidationException;
 import com.mealmove.order.service.OutsideDeliveryAreaException;
@@ -106,6 +107,10 @@ public class GlobalExceptionHandler {
     @ExceptionHandler(OrderValidationException.class)
     ResponseEntity<ApiError> invalidOrder(OrderValidationException ex) {
         return error(HttpStatus.CONFLICT, "ORDER_VALIDATION_FAILED", ex.getMessage(), null);
+    }
+    @ExceptionHandler(NotRestaurantStaffException.class)
+    ResponseEntity<ApiError> notStaff(NotRestaurantStaffException ex) {
+        return error(HttpStatus.FORBIDDEN, "NOT_RESTAURANT_STAFF", ex.getMessage(), null);
     }
     @ExceptionHandler(OutsideDeliveryAreaException.class)
     ResponseEntity<ApiError> outsideDeliveryArea(OutsideDeliveryAreaException ex) {

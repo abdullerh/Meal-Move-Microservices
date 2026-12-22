@@ -27,6 +27,7 @@ import com.mealmove.order.service.CreateOrderResult;
 import com.mealmove.order.service.ForfeitConfirmationRequiredException;
 import com.mealmove.order.service.IdempotencyKeyReusedException;
 import com.mealmove.order.service.IllegalOrderTransitionException;
+import com.mealmove.order.service.NotRestaurantStaffException;
 import com.mealmove.order.service.OrderNotFoundException;
 import com.mealmove.order.service.OrderService;
 import com.mealmove.order.service.OrderValidationException;
@@ -379,7 +380,7 @@ public class OrderServiceImpl implements OrderService {
             UUID restaurantId = self.readRestaurantId(orderId);
             String bearer = "Bearer " + jwt.getTokenValue();
             if (!vendorClient.isCallerStaffAt(bearer, restaurantId)) {
-                throw new OrderValidationException("You're not staff at this order's restaurant");
+                throw new NotRestaurantStaffException("You're not staff at this order's restaurant");
             }
         }
         // Rider assignment is not available until Dispatch owns that relationship.

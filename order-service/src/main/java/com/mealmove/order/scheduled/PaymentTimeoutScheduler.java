@@ -32,6 +32,8 @@ public class PaymentTimeoutScheduler {
     @Scheduled(fixedDelayString = "${mealmove.payment.sweep-interval:60000}")
     public void cancelExpired() {
         Instant cutoff = clock.instant().minus(paymentProperties.timeout());
+        // Strict less-than: an order at exactly the cutoff instant survives this tick (gets swept
+        // the next one). Spring Data's ...Before method compiles to created_at < :cutoff.
         List<CustomerOrder> expired = repository.findByStatusAndCreatedAtBefore(
                 OrderStatus.AWAITING_PAYMENT, cutoff);
         if (expired.isEmpty()) return;

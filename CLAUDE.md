@@ -76,8 +76,6 @@ Service URLs come from env vars with localhost defaults, e.g. `${VENDOR_SERVICE_
 
 ## Known open items
 1. order-service: RIDER status updates have no per-order check yet — needs Dispatch's rider-assignment data.
-2. order-service: `OrderItem` does not persist `variantId`; price validation uses it but the record is lost after save. Needs a new migration + entity field before payment reconciliation.
-3. order-service: no tests yet.
 
 ## Frontend TODO
 - Show a 20-minute payment countdown on checkout, using `OrderResponse.paymentExpiresAt` (server-side source of truth; frontend only displays it).
