@@ -72,6 +72,7 @@ Service URLs come from env vars with localhost defaults, e.g. `${VENDOR_SERVICE_
 - Service-to-service HTTP: `RestClient`, forwarding the caller's own Bearer token (no service credentials yet).
 - Kafka for async events; REST for synchronous queries.
 - Each service has a `GlobalExceptionHandler` returning `ApiError`; include a handler for `MethodArgumentTypeMismatchException` (→ 400).
+- **Zones**: All zones deliver 07:00–22:30 by default; admins can still change a single zone's hours.
 
 ## Known open items
 1. order-service: RIDER status updates have no per-order check yet — needs Dispatch's rider-assignment data.
