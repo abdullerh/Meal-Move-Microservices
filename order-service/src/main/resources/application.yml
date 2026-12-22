@@ -51,6 +51,11 @@ management:
 
 mealmove:
   vendor-service-url: ${VENDOR_SERVICE_URL:http://localhost:8082}
+  vendor-client:
+    # Sized against the gateway's 6s order-route timeout. See VendorClientConfig for the
+    # worst-case math: restaurant fetch + menu fetch stays under ~5s even with a retry.
+    connect-timeout: 1s
+    read-timeout: 2s
   payment:
     # Orders left in AWAITING_PAYMENT past this window are cancelled by PaymentTimeoutScheduler.
     timeout: 20m

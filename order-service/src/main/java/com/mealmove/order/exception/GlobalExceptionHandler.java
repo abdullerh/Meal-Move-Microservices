@@ -13,6 +13,7 @@ import com.mealmove.order.service.OrderValidationException;
 import com.mealmove.order.service.OutsideDeliveryAreaException;
 import com.mealmove.order.service.PricingConflictException;
 import com.mealmove.order.service.RestaurantLocationMissingException;
+import com.mealmove.order.service.UpstreamUnavailableException;
 import com.mealmove.order.service.ZoneClosedException;
 import com.mealmove.order.service.ZoneConflictException;
 import com.mealmove.order.service.ZoneNotFoundException;
@@ -29,7 +30,6 @@ import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.MissingRequestHeaderException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
-import org.springframework.web.client.HttpClientErrorException;
 import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
 import java.time.Instant;
 import java.util.LinkedHashMap;
@@ -40,9 +40,13 @@ import java.util.Map;
 public class GlobalExceptionHandler {
     @ExceptionHandler(OrderNotFoundException.class)
     ResponseEntity<ApiError> notFound() { return error(HttpStatus.NOT_FOUND, "ORDER_NOT_FOUND", "Order not found", null); }
-    @ExceptionHandler(HttpClientErrorException.NotFound.class)
-    ResponseEntity<ApiError> vendorResourceNotFound() {
-        return error(HttpStatus.NOT_FOUND, "VENDOR_RESOURCE_NOT_FOUND", "Restaurant or menu item not found", null);
+    // Vendor 404s are translated in VendorManagementClient to OrderValidationException so the
+    // customer sees a clean "This restaurant doesn't exist" (409) instead of a raw upstream 404.
+    @ExceptionHandler(UpstreamUnavailableException.class)
+    ResponseEntity<ApiError> upstreamUnavailable(UpstreamUnavailableException ex) {
+        log.warn("Vendor-service unreachable: {}", ex.getMessage());
+        return error(HttpStatus.SERVICE_UNAVAILABLE, "VENDOR_SERVICE_UNAVAILABLE",
+                "Restaurants are temporarily unavailable - please try again shortly", null);
     }
     @ExceptionHandler(IllegalOrderTransitionException.class)
     ResponseEntity<ApiError> invalidTransition(IllegalOrderTransitionException ex) {

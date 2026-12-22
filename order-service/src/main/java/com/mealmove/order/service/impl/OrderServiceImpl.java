@@ -81,8 +81,13 @@ public class OrderServiceImpl implements OrderService {
         if (replay.isPresent()) {
             return replay.get();
         }
+        // Vendor-service I/O must NOT happen inside the order_db transaction: a slow upstream
+        // would hold a DB connection open for seconds. Fetch snapshots first; persistNew then
+        // runs a short transaction over data already in memory.
+        RestaurantSnapshot restaurant = vendorClient.fetchRestaurant(request.restaurantId());
+        List<MenuItemSnapshot> menuItems = vendorClient.fetchMenuItems(request.restaurantId());
         try {
-            CustomerOrder saved = self.persistNew(customerId, idempotencyKey, hash, request);
+            CustomerOrder saved = self.persistNew(customerId, idempotencyKey, hash, request, restaurant, menuItems);
             return new CreateOrderResult(toResponse(saved), false);
         } catch (DataIntegrityViolationException dup) {
             // Lost the race with a concurrent duplicate. Re-read and treat as a replay.
@@ -112,12 +117,12 @@ public class OrderServiceImpl implements OrderService {
     }
 
     @Transactional
-    public CustomerOrder persistNew(UUID customerId, UUID idempotencyKey, String requestHash, CreateOrderRequest request) {
+    public CustomerOrder persistNew(UUID customerId, UUID idempotencyKey, String requestHash, CreateOrderRequest request,
+                                    RestaurantSnapshot restaurant, List<MenuItemSnapshot> menuItems) {
         // Zone check first: a wrong zone is the cheapest thing to catch and gives the most
         // specific failure. The ZoneService call is one SELECT; no vendor-service hop.
         Zone zone = zoneService.requireOpen(request.zoneCode());
 
-        RestaurantSnapshot restaurant = vendorClient.fetchRestaurant(request.restaurantId());
         if (!restaurant.acceptingOrders()) {
             throw new OrderValidationException("This restaurant isn't accepting orders right now");
         }
@@ -126,7 +131,7 @@ public class OrderServiceImpl implements OrderService {
                     "This restaurant hasn't set its coordinates yet; it can't take orders until it does");
         }
 
-        Map<UUID, MenuItemSnapshot> menu = vendorClient.fetchMenuItems(request.restaurantId()).stream()
+        Map<UUID, MenuItemSnapshot> menu = menuItems.stream()
                 .collect(Collectors.toMap(MenuItemSnapshot::id, Function.identity()));
 
         BigDecimal foodSubtotal = BigDecimal.ZERO;
@@ -358,13 +363,10 @@ public class OrderServiceImpl implements OrderService {
     }
 
     @Override
-    @Transactional
     public OrderResponse updateStatus(Jwt jwt, UUID orderId, OrderStatus status, String reason) {
         if (status == OrderStatus.REJECTED && (reason == null || reason.isBlank())) {
             throw new OrderValidationException("A reason is required when rejecting an order");
         }
-        CustomerOrder order = repository.findById(orderId).orElseThrow(OrderNotFoundException::new);
-
         List<String> roles = jwt.getClaimAsStringList("roles");
         boolean isVendor = roles != null && roles.contains("VENDOR");
         boolean isSuperadmin = roles != null && roles.contains("SUPERADMIN");
@@ -372,12 +374,28 @@ public class OrderServiceImpl implements OrderService {
         UUID actorId = UUID.fromString(jwt.getSubject());
 
         if (isVendor && !isSuperadmin) {
+            // Short read-only tx to grab restaurantId, then do the vendor HTTP call with NO
+            // transaction open: a slow upstream would otherwise hold a DB connection.
+            UUID restaurantId = self.readRestaurantId(orderId);
             String bearer = "Bearer " + jwt.getTokenValue();
-            if (!vendorClient.isCallerStaffAt(bearer, order.getRestaurantId())) {
+            if (!vendorClient.isCallerStaffAt(bearer, restaurantId)) {
                 throw new OrderValidationException("You're not staff at this order's restaurant");
             }
         }
         // Rider assignment is not available until Dispatch owns that relationship.
+        return self.applyStatusTransition(orderId, status, actorId, actorRole, reason);
+    }
+
+    @Transactional(readOnly = true)
+    public UUID readRestaurantId(UUID orderId) {
+        return repository.findById(orderId).map(CustomerOrder::getRestaurantId)
+                .orElseThrow(OrderNotFoundException::new);
+    }
+
+    @Transactional
+    public OrderResponse applyStatusTransition(UUID orderId, OrderStatus status,
+                                               UUID actorId, ActorRole actorRole, String reason) {
+        CustomerOrder order = repository.findById(orderId).orElseThrow(OrderNotFoundException::new);
         return applyTransition(order, status, actorId, actorRole, reason);
     }
 
