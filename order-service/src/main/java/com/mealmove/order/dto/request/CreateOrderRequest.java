@@ -18,7 +18,14 @@ public record CreateOrderRequest(@NotNull UUID restaurantId,
                                  @NotBlank @Size(max=500) String deliveryAddress,
                                  @Size(max=1000) String customerNote,
                                  @NotEmpty @Size(max=50) List<@Valid Item> items) {
+    /**
+     * {@code variantId} is required when the menu item has variants and forbidden otherwise.
+     * {@code addonIds} is optional; each add-on can be picked at most once per item (duplicates
+     * are rejected). The server recomputes {@code unitPrice} from the live menu and treats a
+     * mismatch as "price changed" rather than trusting the client.
+     */
     public record Item(@NotNull UUID menuItemId, UUID variantId,
+                       List<UUID> addonIds,
                        @NotBlank @Size(max=150) String itemName,
                        @Min(1) @Max(99) int quantity, @NotNull @DecimalMin("0.01") BigDecimal unitPrice) {}
 }

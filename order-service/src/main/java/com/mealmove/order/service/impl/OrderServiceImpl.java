@@ -1,7 +1,10 @@
 package com.mealmove.order.service.impl;
 
+import com.mealmove.order.client.AddonGroupSnapshot;
+import com.mealmove.order.client.AddonSnapshot;
 import com.mealmove.order.client.MenuItemSnapshot;
 import com.mealmove.order.client.RestaurantSnapshot;
+import com.mealmove.order.client.VariantSnapshot;
 import com.mealmove.order.client.VendorManagementClient;
 import com.mealmove.order.config.PaymentProperties;
 import com.mealmove.order.dto.request.CreateOrderRequest;
@@ -15,6 +18,7 @@ import com.mealmove.order.event.RefundRequestedEvent;
 import com.mealmove.order.model.CustomerOrder;
 import com.mealmove.order.model.FeeBand;
 import com.mealmove.order.model.OrderItem;
+import com.mealmove.order.model.OrderItemAddon;
 import com.mealmove.order.model.OrderStatusHistory;
 import com.mealmove.order.model.Zone;
 import com.mealmove.order.repository.OrderRepository;
@@ -35,10 +39,14 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.Clock;
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.HexFormat;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import java.util.function.Function;
 import java.util.stream.Collectors;
@@ -146,34 +154,39 @@ public class OrderServiceImpl implements OrderService {
             if (!menuItem.available()) {
                 throw new OrderValidationException(menuItem.name() + " is currently unavailable");
             }
-            BigDecimal expectedPrice;
-            if (menuItem.hasVariants()) {
-                if (item.variantId() == null) {
-                    throw new OrderValidationException(menuItem.name() + " requires a variant selection");
-                }
-                expectedPrice = menuItem.findVariant(item.variantId())
-                        .orElseThrow(() -> new OrderValidationException(
-                                "Selected variant is no longer available for " + menuItem.name()))
-                        .price();
-            } else {
-                if (item.variantId() != null) {
-                    throw new OrderValidationException(menuItem.name() + " has no variants");
-                }
-                expectedPrice = menuItem.basePrice();
-            }
-            if (expectedPrice.compareTo(item.unitPrice()) != 0) {
+
+            VariantSnapshot chosenVariant = resolveVariant(menuItem, item.variantId());
+            BigDecimal baseUnitPrice = chosenVariant != null ? chosenVariant.price() : menuItem.basePrice();
+
+            List<AddonSnapshot> chosenAddons = resolveAddons(menuItem, item.addonIds());
+            BigDecimal addonsTotal = chosenAddons.stream()
+                    .map(AddonSnapshot::priceDelta).reduce(BigDecimal.ZERO, BigDecimal::add);
+
+            BigDecimal expectedUnitPrice = baseUnitPrice.add(addonsTotal);
+            if (expectedUnitPrice.compareTo(item.unitPrice()) != 0) {
                 throw new OrderValidationException("Price for " + menuItem.name() + " has changed - please refresh your cart");
             }
 
             BigDecimal lineTotal = item.unitPrice().multiply(BigDecimal.valueOf(item.quantity()));
             foodSubtotal = foodSubtotal.add(lineTotal);
-            order.addItem(OrderItem.builder()
+
+            OrderItem row = OrderItem.builder()
                     .menuItemId(menuItem.id())
                     .itemName(menuItem.name())
                     .quantity(item.quantity())
                     .unitPrice(item.unitPrice())
                     .lineTotal(lineTotal)
-                    .build());
+                    .variantId(chosenVariant == null ? null : chosenVariant.id())
+                    .variantName(chosenVariant == null ? null : chosenVariant.name())
+                    .build();
+            for (AddonSnapshot addon : chosenAddons) {
+                row.addAddon(OrderItemAddon.builder()
+                        .addonId(addon.id())
+                        .name(addon.name())
+                        .price(addon.priceDelta())
+                        .build());
+            }
+            order.addItem(row);
         }
 
         BigDecimal distanceKm = haversineKm(restaurant.latitude(), restaurant.longitude(),
@@ -199,6 +212,64 @@ public class OrderServiceImpl implements OrderService {
         recordHistory(saved, null, saved.getStatus(), customerId, ActorRole.CUSTOMER, null);
         publishStatusChanged(saved);
         return saved;
+    }
+
+    /**
+     * Returns the chosen variant (or null when the item has none) and enforces the required /
+     * forbidden / belongs-to-item rules with human-readable messages. "Choose a size for X" is
+     * phrased that way to match the UI label; vendors use "size" for most variant groups today.
+     */
+    private static VariantSnapshot resolveVariant(MenuItemSnapshot menuItem, UUID variantId) {
+        if (menuItem.hasVariants()) {
+            if (variantId == null) {
+                throw new OrderValidationException("Choose a size for " + menuItem.name());
+            }
+            return menuItem.findVariant(variantId).orElseThrow(() -> new OrderValidationException(
+                    "That size doesn't belong to " + menuItem.name()));
+        }
+        if (variantId != null) {
+            throw new OrderValidationException(menuItem.name() + " has no sizes");
+        }
+        return null;
+    }
+
+    /**
+     * Validates the selected add-on ids against the live menu and returns the matching
+     * snapshots in request order. Rules enforced here, each with its own 409 message:
+     * unknown id for this item, unavailable add-on, a duplicate id, and per-group min/max
+     * (min >= 1 is treated as "required"; vendor-service has no separate required column).
+     * An empty selection is only allowed when every group has {@code minSelect == 0}.
+     */
+    private static List<AddonSnapshot> resolveAddons(MenuItemSnapshot menuItem, List<UUID> addonIds) {
+        List<UUID> ids = addonIds == null ? List.of() : addonIds;
+        Set<UUID> seen = new HashSet<>();
+        Map<UUID, List<AddonSnapshot>> perGroup = new LinkedHashMap<>();
+        List<AddonSnapshot> chosen = new ArrayList<>(ids.size());
+        for (UUID id : ids) {
+            if (!seen.add(id)) {
+                throw new OrderValidationException("You can't choose the same option twice for " + menuItem.name());
+            }
+            AddonGroupSnapshot group = menuItem.findAddonGroupFor(id).orElseThrow(() ->
+                    new OrderValidationException("That option isn't offered on " + menuItem.name()));
+            AddonSnapshot addon = group.findAddon(id).orElseThrow();
+            if (!addon.available()) {
+                throw new OrderValidationException(addon.name() + " is currently unavailable");
+            }
+            chosen.add(addon);
+            perGroup.computeIfAbsent(group.id(), k -> new ArrayList<>()).add(addon);
+        }
+        for (AddonGroupSnapshot group : menuItem.groups()) {
+            int count = perGroup.getOrDefault(group.id(), List.of()).size();
+            if (count < group.minSelect()) {
+                String verb = group.minSelect() == 1 ? "Pick 1 " : "Pick at least " + group.minSelect() + " ";
+                throw new OrderValidationException(verb + group.name() + " for " + menuItem.name());
+            }
+            if (count > group.maxSelect()) {
+                String limit = group.maxSelect() == 1 ? "At most 1 " : "At most " + group.maxSelect() + " ";
+                throw new OrderValidationException(limit + group.name() + " for " + menuItem.name());
+            }
+        }
+        return chosen;
     }
 
     /** Great-circle distance in kilometres, rounded to 3 decimal places (same scale as fee_bands). */
