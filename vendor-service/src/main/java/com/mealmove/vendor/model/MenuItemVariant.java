@@ -35,6 +35,11 @@ public class MenuItemVariant {
     @Builder.Default
     private boolean isDefault = false;
 
+    /** Staff can hide a variant (e.g. "Large sold out") without removing it from the menu. */
+    @Column(name = "is_available", nullable = false)
+    @Builder.Default
+    private boolean available = true;
+
     @Column(name = "display_order", nullable = false)
     @Builder.Default
     private int displayOrder = 0;

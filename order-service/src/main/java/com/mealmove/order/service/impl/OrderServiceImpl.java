@@ -224,8 +224,13 @@ public class OrderServiceImpl implements OrderService {
             if (variantId == null) {
                 throw new OrderValidationException("Choose a size for " + menuItem.name());
             }
-            return menuItem.findVariant(variantId).orElseThrow(() -> new OrderValidationException(
-                    "That size doesn't belong to " + menuItem.name()));
+            VariantSnapshot variant = menuItem.findVariant(variantId).orElseThrow(() ->
+                    new OrderValidationException("That size doesn't belong to " + menuItem.name()));
+            if (!variant.available()) {
+                throw new OrderValidationException(
+                        variant.name() + " is currently unavailable for " + menuItem.name());
+            }
+            return variant;
         }
         if (variantId != null) {
             throw new OrderValidationException(menuItem.name() + " has no sizes");

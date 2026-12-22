@@ -1,12 +1,16 @@
 package com.mealmove.vendor.service.impl;
 
 import com.mealmove.vendor.dto.request.*;
+import com.mealmove.vendor.dto.response.AddonResponse;
 import com.mealmove.vendor.dto.response.MenuCategoryResponse;
 import com.mealmove.vendor.dto.response.MenuItemResponse;
+import com.mealmove.vendor.dto.response.VariantResponse;
 import com.mealmove.vendor.exception.ApiException;
 import com.mealmove.vendor.model.*;
+import com.mealmove.vendor.repository.AddonRepository;
 import com.mealmove.vendor.repository.MenuCategoryRepository;
 import com.mealmove.vendor.repository.MenuItemRepository;
+import com.mealmove.vendor.repository.MenuItemVariantRepository;
 import com.mealmove.vendor.service.MenuService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
@@ -21,6 +25,8 @@ public class MenuServiceImpl implements MenuService {
 
     private final MenuCategoryRepository categoryRepository;
     private final MenuItemRepository itemRepository;
+    private final AddonRepository addonRepository;
+    private final MenuItemVariantRepository variantRepository;
 
     @Override
     @Transactional
@@ -80,6 +86,34 @@ public class MenuServiceImpl implements MenuService {
         MenuItem item = loadItem(restaurantId, itemId);
         item.setAvailable(available);
         return MenuItemResponse.from(item);
+    }
+
+    @Override
+    @Transactional
+    public AddonResponse setAddonAvailability(UUID restaurantId, UUID addonId, boolean available) {
+        Addon addon = addonRepository.findById(addonId)
+                .orElseThrow(() -> ApiException.notFound("ADDON_NOT_FOUND", "Add-on not found"));
+        // Walk back to the owning restaurant through the add-on group -> menu item chain.
+        if (!addon.getAddonGroup().getMenuItem().getRestaurantId().equals(restaurantId)) {
+            throw ApiException.notFound("ADDON_NOT_FOUND", "Add-on not found");
+        }
+        addon.setAvailable(available);
+        return AddonResponse.from(addon);
+    }
+
+    @Override
+    @Transactional
+    public VariantResponse setVariantAvailability(UUID restaurantId, UUID itemId, UUID variantId, boolean available) {
+        MenuItemVariant variant = variantRepository.findById(variantId)
+                .orElseThrow(() -> ApiException.notFound("VARIANT_NOT_FOUND", "Variant not found"));
+        MenuItem item = variant.getMenuItem();
+        // The variant must belong to this item AND the item must belong to this restaurant.
+        // Checked separately so a mix-up never leaks another restaurant's menu via the 404 message.
+        if (!item.getId().equals(itemId) || !item.getRestaurantId().equals(restaurantId)) {
+            throw ApiException.notFound("VARIANT_NOT_FOUND", "Variant not found");
+        }
+        variant.setAvailable(available);
+        return VariantResponse.from(variant);
     }
 
     @Override

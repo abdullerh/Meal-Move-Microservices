@@ -3,8 +3,10 @@ package com.mealmove.vendor.controller;
 import com.mealmove.vendor.dto.request.CreateMenuCategoryRequest;
 import com.mealmove.vendor.dto.request.CreateMenuItemRequest;
 import com.mealmove.vendor.dto.request.UpdateMenuItemRequest;
+import com.mealmove.vendor.dto.response.AddonResponse;
 import com.mealmove.vendor.dto.response.MenuCategoryResponse;
 import com.mealmove.vendor.dto.response.MenuItemResponse;
+import com.mealmove.vendor.dto.response.VariantResponse;
 import com.mealmove.vendor.service.MenuService;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
@@ -67,5 +69,19 @@ public class MenuController {
     @ResponseStatus(HttpStatus.NO_CONTENT)
     public void deleteItem(@PathVariable UUID restaurantId, @PathVariable UUID itemId) {
         menuService.deleteItem(restaurantId, itemId);
+    }
+
+    @PatchMapping("/addons/{addonId}/availability")
+    @PreAuthorize("hasRole('SUPERADMIN') or @restaurantAccess.isStaff(#restaurantId, authentication)")
+    public AddonResponse setAddonAvailability(@PathVariable UUID restaurantId, @PathVariable UUID addonId,
+                                              @RequestParam boolean available) {
+        return menuService.setAddonAvailability(restaurantId, addonId, available);
+    }
+
+    @PatchMapping("/items/{itemId}/variants/{variantId}/availability")
+    @PreAuthorize("hasRole('SUPERADMIN') or @restaurantAccess.isStaff(#restaurantId, authentication)")
+    public VariantResponse setVariantAvailability(@PathVariable UUID restaurantId, @PathVariable UUID itemId,
+                                                  @PathVariable UUID variantId, @RequestParam boolean available) {
+        return menuService.setVariantAvailability(restaurantId, itemId, variantId, available);
     }
 }
