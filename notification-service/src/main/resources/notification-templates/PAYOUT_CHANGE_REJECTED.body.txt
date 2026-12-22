@@ -1,0 +1,4 @@
+Hi {fullName},
+
+Your Meal Move payout-account change was rejected: {reason}
+Your payouts will continue to the account on file.

@@ -1,0 +1,3 @@
+Your Meal Move verification code is: {code}
+
+It expires in a few minutes. If you didn't request this, you can ignore this message.

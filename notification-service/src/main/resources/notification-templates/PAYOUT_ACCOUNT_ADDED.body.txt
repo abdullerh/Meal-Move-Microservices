@@ -1,0 +1,4 @@
+Hi {fullName},
+
+A payout account at {bankName} ending {accountLast4} was added to your Meal Move profile.
+If this wasn't you, please contact support right away.

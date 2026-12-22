@@ -1,0 +1,4 @@
+Hi {fullName},
+
+Your Meal Move payouts will now go to {bankName} ending {accountLast4}.
+If this wasn't you, please contact support right away.

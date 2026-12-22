@@ -48,6 +48,19 @@ services:
       KAFKA_CLUSTERS_0_NAME: meal-move-local
       KAFKA_CLUSTERS_0_BOOTSTRAPSERVERS: kafka:19092
 
+  # Local SMTP + web inbox so the OTP code and every notification body can be read
+  # without touching production providers. Pinned to an exact tag (same as Kafka) so the
+  # inbox UI and APIs don't shift under a 'latest' pull.
+  mailpit:
+    image: axllent/mailpit:v1.20.0
+    ports:
+      - "1025:1025"   # SMTP in - notification-service sends here in dev
+      - "8025:8025"   # http://localhost:8025 - web inbox and REST API for assertions
+    environment:
+      MP_MAX_MESSAGES: 5000
+      MP_SMTP_AUTH_ACCEPT_ANY: "true"
+      MP_SMTP_AUTH_ALLOW_INSECURE: "true"
+
   postgres:
     image: postgres:17
 #    container_name: mealmove-postgres
