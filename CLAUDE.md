@@ -76,6 +76,9 @@ Service URLs come from env vars with localhost defaults, e.g. `${VENDOR_SERVICE_
 
 ## Known open items
 1. order-service: RIDER status updates have no per-order check yet — needs Dispatch's rider-assignment data.
+2. auth-server generates a new RSA signing key on every restart, which logs everyone out. Before deployment, load the key from a secret (env var or file) so it survives restarts.
+3. vendor-service: a VENDOR REVOKED event is currently skipped; revoking the role should remove or downgrade the vendor profile and badge.
+4. Kafka consumers drop malformed messages with a WARN; add a dead-letter topic before launch.
 
 ## Frontend TODO
 - Show a 20-minute payment countdown on checkout, using `OrderResponse.paymentExpiresAt` (server-side source of truth; frontend only displays it).
