@@ -25,4 +25,6 @@ public class OutboxEvent {
     @Column(name = "published_at") private Instant publishedAt;
     @Column(nullable = false) private int attempts;
     @Column(name = "last_error", columnDefinition = "text") private String lastError;
+    /** W3C traceparent snapshot from the originating request, or null outside a trace context. */
+    @Column(name = "traceparent", length = 55, updatable = false) private String traceparent;
 }

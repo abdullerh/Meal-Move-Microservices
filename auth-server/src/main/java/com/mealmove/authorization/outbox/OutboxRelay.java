@@ -1,20 +1,29 @@
 package com.mealmove.authorization.outbox;
 
+import io.micrometer.tracing.Span;
+import io.micrometer.tracing.Tracer;
+import io.micrometer.tracing.propagation.Propagator;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.apache.kafka.common.header.Header;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.kafka.core.KafkaTemplate;
+import org.springframework.kafka.support.SendResult;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Transactional;
+
+import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.TimeUnit;
 
 /**
  * Pulls outbox rows the business tx committed and pushes them to Kafka, in insertion order.
- * Stops the batch at the first failed row so an outage never reorders events across one
- * aggregate; the row keeps retrying until a later tick succeeds.
+ * Each row carries a W3C {@code traceparent} snapshotted when it was written; we restore
+ * that context so {@link KafkaTemplate}'s observation writes a single {@code traceparent}
+ * header whose traceId matches the originating request.
  */
 @Slf4j
 @Component
@@ -25,6 +34,8 @@ public class OutboxRelay {
 
     private final OutboxEventRepository repository;
     private final KafkaTemplate<String, String> kafkaTemplate;
+    private final Tracer tracer;
+    private final Propagator propagator;
 
     @Scheduled(fixedDelay = 1000)
     @Transactional
@@ -32,8 +43,8 @@ public class OutboxRelay {
         List<OutboxEvent> batch = repository.findUnpublished(PageRequest.of(0, BATCH_SIZE));
         for (OutboxEvent event : batch) {
             try {
-                kafkaTemplate.send(event.getTopic(), event.getAggregateId(), event.getPayload())
-                        .get(KAFKA_SEND_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+                SendResult<String, String> result = sendInRestoredTrace(event);
+                logOutgoingHeadersIfDebug(event, result);
                 event.setPublishedAt(Instant.now());
                 event.setLastError(null);
             } catch (Exception ex) {
@@ -44,6 +55,36 @@ public class OutboxRelay {
                 return;
             }
         }
+    }
+
+    private SendResult<String, String> sendInRestoredTrace(OutboxEvent event)
+            throws java.util.concurrent.ExecutionException, InterruptedException, java.util.concurrent.TimeoutException {
+        String traceparent = event.getTraceparent();
+        if (traceparent == null) {
+            return kafkaTemplate.send(event.getTopic(), event.getAggregateId(), event.getPayload())
+                    .get(KAFKA_SEND_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+        }
+        Span parent = propagator.extract(Map.of("traceparent", traceparent), Map::get).start();
+        try (Tracer.SpanInScope scope = tracer.withSpan(parent)) {
+            return kafkaTemplate.send(event.getTopic(), event.getAggregateId(), event.getPayload())
+                    .get(KAFKA_SEND_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+        } finally {
+            parent.end();
+        }
+    }
+
+    private static void logOutgoingHeadersIfDebug(OutboxEvent event, SendResult<String, String> result) {
+        if (!log.isDebugEnabled()) return;
+        long tpCount = 0;
+        String seen = null;
+        for (Header h : result.getProducerRecord().headers()) {
+            if ("traceparent".equals(h.key())) {
+                tpCount++;
+                seen = new String(h.value(), StandardCharsets.UTF_8);
+            }
+        }
+        log.debug("Outbox event {} sent on topic {}: traceparent-headers={} value='{}' stored='{}'",
+                event.getEventId(), event.getTopic(), tpCount, seen, event.getTraceparent());
     }
 
     private static String truncate(String s) {

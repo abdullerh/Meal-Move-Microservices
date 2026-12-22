@@ -1,6 +1,9 @@
 package com.mealmove.vendor.exception;
 
 import com.mealmove.vendor.dto.ApiError;
+import io.micrometer.tracing.Span;
+import io.micrometer.tracing.Tracer;
+import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.HttpStatusCode;
@@ -21,7 +24,10 @@ import java.util.Map;
 
 @Slf4j
 @RestControllerAdvice
+@RequiredArgsConstructor
 public class GlobalExceptionHandler {
+
+    private final Tracer tracer;
 
     @ExceptionHandler(ApiException.class)
     ResponseEntity<ApiError> handleApi(ApiException ex) {
@@ -73,8 +79,15 @@ public class GlobalExceptionHandler {
         return build(HttpStatus.INTERNAL_SERVER_ERROR, "INTERNAL_ERROR", "Something went wrong", null);
     }
 
-    private static ResponseEntity<ApiError> build(HttpStatusCode status, String code, String message,
-                                                  Map<String, String> fieldErrors) {
-        return ResponseEntity.status(status).body(new ApiError(Instant.now(), status.value(), code, message, fieldErrors));
+    private ResponseEntity<ApiError> build(HttpStatusCode status, String code, String message,
+                                            Map<String, String> fieldErrors) {
+        return ResponseEntity.status(status)
+                .body(new ApiError(Instant.now(), status.value(), code, message, fieldErrors, currentTraceId()));
+    }
+
+    /** Current trace id (32 hex chars) from the active span, or null if tracing is disabled. */
+    private String currentTraceId() {
+        Span span = tracer.currentSpan();
+        return span == null ? null : span.context().traceId();
     }
 }

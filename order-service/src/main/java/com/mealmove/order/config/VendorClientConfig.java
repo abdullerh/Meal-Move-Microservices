@@ -43,15 +43,22 @@ import java.time.Duration;
 @Configuration
 public class VendorClientConfig {
 
+    /**
+     * Builds from the AUTO-CONFIGURED {@link RestClient.Builder} bean so Micrometer Tracing's
+     * interceptor is pre-wired: the outbound {@code traceparent} header is written on every
+     * vendor call. The static {@code RestClient.builder()} would skip that instrumentation
+     * and break trace propagation to vendor-service.
+     */
     @Bean
-    public RestClient vendorRestClient(@Value("${mealmove.vendor-service-url}") String baseUrl,
+    public RestClient vendorRestClient(RestClient.Builder builder,
+                                        @Value("${mealmove.vendor-service-url}") String baseUrl,
                                         VendorClientProperties properties) {
         HttpClient http = HttpClient.newBuilder()
                 .connectTimeout(properties.connectTimeout())
                 .build();
         JdkClientHttpRequestFactory factory = new JdkClientHttpRequestFactory(http);
         factory.setReadTimeout(properties.readTimeout());
-        return RestClient.builder()
+        return builder
                 .baseUrl(baseUrl)
                 .requestFactory(factory)
                 .build();

@@ -1,6 +1,9 @@
 package com.mealmove.order.exception;
 
 import com.mealmove.order.dto.ApiError;
+import io.micrometer.tracing.Span;
+import io.micrometer.tracing.Tracer;
+import lombok.RequiredArgsConstructor;
 import com.mealmove.order.service.FeeBandNotFoundException;
 import com.mealmove.order.service.ForfeitConfirmationRequiredException;
 import com.mealmove.order.service.IdempotencyKeyRequiredException;
@@ -38,7 +41,10 @@ import java.util.Map;
 
 @Slf4j
 @RestControllerAdvice
+@RequiredArgsConstructor
 public class GlobalExceptionHandler {
+
+    private final Tracer tracer;
     @ExceptionHandler(OrderNotFoundException.class)
     ResponseEntity<ApiError> notFound() { return error(HttpStatus.NOT_FOUND, "ORDER_NOT_FOUND", "Order not found", null); }
     // Vendor 404s are translated in VendorManagementClient to OrderValidationException so the
@@ -159,7 +165,12 @@ public class GlobalExceptionHandler {
     private ResponseEntity<ApiError> error(HttpStatus status, String code, String message, Map<String, String> fieldErrors) {
         return build(status, code, message, fieldErrors);
     }
-    private static ResponseEntity<ApiError> build(HttpStatusCode status, String code, String message, Map<String, String> fieldErrors) {
-        return ResponseEntity.status(status).body(new ApiError(Instant.now(), status.value(), code, message, fieldErrors));
+    private ResponseEntity<ApiError> build(HttpStatusCode status, String code, String message, Map<String, String> fieldErrors) {
+        return ResponseEntity.status(status)
+                .body(new ApiError(Instant.now(), status.value(), code, message, fieldErrors, currentTraceId()));
+    }
+    private String currentTraceId() {
+        Span span = tracer.currentSpan();
+        return span == null ? null : span.context().traceId();
     }
 }

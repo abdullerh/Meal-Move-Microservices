@@ -24,12 +24,21 @@ spring:
       value-serializer: org.apache.kafka.common.serialization.StringSerializer
       properties:
         enable.idempotence: true
+    # The outbox relay sends on a scheduler thread; observation injects the restored
+    # traceparent onto Kafka headers so consumers can continue the trace.
+    template:
+      observation-enabled: true
 
 management:
   endpoints:
     web:
       exposure:
         include: health,info
+  tracing:
+    sampling:
+      probability: ${TRACING_SAMPLING_PROBABILITY:1.0}
+    propagation:
+      type: W3C
 
 mealmove:
   jwt:

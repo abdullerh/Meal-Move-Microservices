@@ -79,6 +79,18 @@
             <artifactId>spring-boot-starter-actuator</artifactId>
         </dependency>
 
+        <!-- Tracing: Brave bridge for traceId/spanId in MDC, no Zipkin reporter.
+             The *-brave Boot module is the autoconfig-only JAR; the actual Brave→Micrometer
+             bridge implementation (BraveTracer, BravePropagator) comes from the second dep. -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-micrometer-tracing-brave</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>io.micrometer</groupId>
+            <artifactId>micrometer-tracing-bridge-brave</artifactId>
+        </dependency>
+
         <!-- Test -->
         <dependency>
             <groupId>org.springframework.boot</groupId>

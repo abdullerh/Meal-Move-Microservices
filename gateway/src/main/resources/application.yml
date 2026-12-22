@@ -106,3 +106,10 @@ management:
       enabled: true
     readinessstate:
       enabled: true
+  tracing:
+    # The gateway starts the trace for every inbound request and forwards it in the
+    # traceparent header to downstream services.
+    sampling:
+      probability: ${TRACING_SAMPLING_PROBABILITY:1.0}
+    propagation:
+      type: W3C
