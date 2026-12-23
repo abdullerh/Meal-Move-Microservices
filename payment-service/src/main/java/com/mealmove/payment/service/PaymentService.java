@@ -6,7 +6,11 @@ import com.mealmove.payment.dto.PaymentStatusResponse;
 import com.mealmove.payment.exception.ApiException;
 import com.mealmove.payment.model.AttemptStatus;
 import com.mealmove.payment.model.PaymentAttempt;
+import com.mealmove.payment.model.PayoutAccountStatus;
+import com.mealmove.payment.model.PaymentFeeSettings;
+import com.mealmove.payment.model.RestaurantPayoutAccount;
 import com.mealmove.payment.repository.PaymentAttemptRepository;
+import com.mealmove.payment.repository.RestaurantPayoutAccountRepository;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -42,6 +46,10 @@ public class PaymentService {
     private final PaymentAttemptRepository attempts;
     private final OrderServiceClient orderServiceClient;
     private final PaystackClient paystack;
+    private final RestaurantPayoutAccountRepository payoutAccounts;
+    private final FeeSettingsService feeSettingsService;
+    private final SplitCalculator splitCalculator;
+    private final VendorDebtService vendorDebtService;
     private final PaymentProperties properties;
     private final Clock clock;
     /** Self-proxy so @Transactional on the helper methods below actually fires. */
@@ -73,6 +81,7 @@ public class PaymentService {
         // 3. Short tx: reuse a fresh PENDING attempt if there is one, otherwise reserve a new row.
         // Reuse is limited to attempts where amount_kobo matches the order's current total -
         // the order could have changed (price edit, promo update) since the first initialize.
+        // Reuse skips the split lookup; the attempt already carries subaccount + charge.
         PaymentAttempt reused = self.reusePendingIfFresh(orderId, amountKobo, now);
         if (reused != null) {
             log.info("Reusing PENDING attempt {} for order {} (initialized {}s ago)",
@@ -80,8 +89,13 @@ public class PaymentService {
                     (now.toEpochMilli() - reused.getInitializedAt().toEpochMilli()) / 1000);
             return respond(reused);
         }
+
+        // 4. Split lookup OUTSIDE any tx (short reads only, no HTTP). This runs before the
+        // reserve so a restaurant with no ACTIVE primary gets 409 before we burn an attempt_no.
+        SplitPayload split = computeSplit(order, amountKobo);
+
         ReservationOutcome outcome = self.reserveNewAttempt(
-                orderId, callerId, amountKobo, now, order.paymentExpiresAt());
+                orderId, callerId, amountKobo, now, order.paymentExpiresAt(), split);
         PaymentAttempt attempt = outcome.row();
         if (outcome.concurrentWinner()) {
             if (attempt.getAuthorizationUrl() != null) {
@@ -94,23 +108,59 @@ public class PaymentService {
                     "A payment attempt for this order is still being set up. Please try again shortly.");
         }
 
-        // 4. HTTP outside tx: Paystack initialize.
+        // 5. HTTP outside tx: Paystack initialize, with the split.
         PaystackClient.InitializeResponse paystackResp;
         try {
             paystackResp = paystack.initialize(new PaystackClient.InitializeRequest(
                     callerEmail, amountKobo, attempt.getReference(), "NGN",
                     List.of("card", "bank", "bank_transfer", "ussd"),
-                    Map.of("orderId", orderId.toString())));
+                    Map.of("orderId", orderId.toString()),
+                    split.subaccountCode(), split.transactionChargeKobo(), "account"));
         } catch (ApiException ex) {
             // Paystack is down: mark this attempt FAILED so a retry can allocate a new attempt_no.
             self.markReservationFailed(attempt.getId(), "PAYSTACK_INIT_FAILED", ex.getMessage());
             throw ex;
         }
 
-        // 5. Short tx: patch the attempt with the Paystack response.
+        // 6. Short tx: patch the attempt with the Paystack response.
         return respond(self.saveInitializedAttempt(attempt.getId(),
                 paystackResp.access_code(), paystackResp.authorization_url()));
     }
+
+    /**
+     * Looks up the restaurant's ACTIVE primary payout account, reads the current fee settings
+     * and the vendor's outstanding debt, and asks {@link SplitCalculator} to compute the
+     * numbers that go to Paystack. Called OUTSIDE any DB transaction.
+     *
+     * <p>A restaurant without an ACTIVE primary can't accept payments: throws 409
+     * {@code RESTAURANT_PAYOUT_NOT_READY}. This mirrors the gate order-service enforces on
+     * {@code createOrder} (step d), so by the time a customer gets here the window is very
+     * small - but a payout account can be cancelled or removed in flight.
+     */
+    private SplitPayload computeSplit(OrderView order, long amountKobo) {
+        RestaurantPayoutAccount primary = payoutAccounts
+                .findByRestaurantIdAndStatusAndPrimaryTrue(order.restaurantId(),
+                        PayoutAccountStatus.ACTIVE)
+                .orElseThrow(() -> ApiException.conflict("RESTAURANT_PAYOUT_NOT_READY",
+                        "This restaurant does not have an active payout account set up"));
+        long platformShare = toKoboExact(order.deliveryFee())
+                - toKoboExact(order.deliveryFeeDiscount())
+                + toKoboExact(order.serviceFee());
+        if (platformShare < 0) {
+            // order-service should never produce a discount larger than the delivery fee.
+            throw ApiException.conflict("ORDER_FEES_NEGATIVE",
+                    "Order-service returned a negative platform share for order " + order.id());
+        }
+        PaymentFeeSettings fee = feeSettingsService.loadCurrent();
+        long debt = vendorDebtService.getOutstandingDebtKobo(order.restaurantId());
+        SplitCalculator.SplitResult r = splitCalculator.compute(amountKobo, platformShare, debt, fee);
+        return new SplitPayload(primary.getSubaccountCode(),
+                r.transactionChargeKobo(), r.estimatedFeeKobo(), r.carryOverKobo());
+    }
+
+    /** What the reserve tx needs to persist on the new payment_attempts row. */
+    public record SplitPayload(String subaccountCode, long transactionChargeKobo,
+                               long estimatedFeeKobo, long carryOverKobo) {}
 
     public PaymentStatusResponse readOwnStatus(String reference, UUID callerId) {
         PaymentAttempt attempt = attempts.findByReference(reference)
@@ -149,7 +199,8 @@ public class PaymentService {
      */
     @Transactional
     public ReservationOutcome reserveNewAttempt(UUID orderId, UUID customerId, long amountKobo,
-                                                Instant now, Instant orderPaymentExpiresAt) {
+                                                Instant now, Instant orderPaymentExpiresAt,
+                                                SplitPayload split) {
         int nextAttemptNo = attempts.maxAttemptNoForOrder(orderId) + 1;
         String reference = "MM-" + orderId + "-" + nextAttemptNo;
         PaymentAttempt row = PaymentAttempt.builder()
@@ -163,6 +214,10 @@ public class PaymentService {
                 .status(AttemptStatus.PENDING)
                 .initializedAt(now)
                 .orderPaymentExpiresAt(orderPaymentExpiresAt)
+                .subaccountCode(split.subaccountCode())
+                .transactionChargeKobo(split.transactionChargeKobo())
+                .estimatedFeeKobo(split.estimatedFeeKobo())
+                .carryOverKobo(split.carryOverKobo())
                 .build();
         try {
             return new ReservationOutcome(attempts.save(row), false);

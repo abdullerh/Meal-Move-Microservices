@@ -37,5 +37,13 @@ public class PaymentAttempt {
     @Column(name = "last_verified_at")                                    private Instant lastVerifiedAt;
     /** True when Paystack took money we can't accept: double-charge, late-success race, or mismatch. Part 3 refunds. */
     @Column(name = "needs_refund", nullable = false)                      private boolean needsRefund;
+    /** Paystack subaccount this payment splits to. Null on pre-Part-2 rows. */
+    @Column(name = "subaccount_code",         updatable = false)          private String subaccountCode;
+    /** Kobo Meal Move takes off the top for delivery fee, service fee, half the Paystack fee and vendor debts. Null on pre-Part-2 rows. */
+    @Column(name = "transaction_charge_kobo", updatable = false)          private Long transactionChargeKobo;
+    /** Paystack-fee estimate at initialize time. Null on pre-Part-2 rows. */
+    @Column(name = "estimated_fee_kobo",      updatable = false)          private Long estimatedFeeKobo;
+    /** Excess that couldn't fit into transaction_charge (desired - capped). Becomes future vendor debt in Part 3. */
+    @Column(name = "carry_over_kobo",         nullable = false, updatable = false) private long carryOverKobo;
     @Version @Column(nullable = false) private long version;
 }

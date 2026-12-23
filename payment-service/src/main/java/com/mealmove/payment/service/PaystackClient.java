@@ -170,7 +170,20 @@ public class PaystackClient {
 
     @JsonInclude(JsonInclude.Include.NON_NULL)
     public record InitializeRequest(String email, long amount, String reference, String currency,
-                                     List<String> channels, Map<String, Object> metadata) {}
+                                    List<String> channels, Map<String, Object> metadata,
+                                    // Part 2: split. subaccount is the restaurant's active primary.
+                                    // bearer = "account" (Paystack takes its fee from Meal Move,
+                                    // not from the vendor's subaccount). transaction_charge is
+                                    // what Meal Move keeps off the top. All three ride together:
+                                    // omit one and Paystack won't split.
+                                    String subaccount, Long transaction_charge, String bearer) {
+
+        /** Part 1 shape (no split). Keep until Part 1 paths migrate too. */
+        public InitializeRequest(String email, long amount, String reference, String currency,
+                                 List<String> channels, Map<String, Object> metadata) {
+            this(email, amount, reference, currency, channels, metadata, null, null, null);
+        }
+    }
 
     @JsonIgnoreProperties(ignoreUnknown = true)
     public record ApiEnvelope(boolean status, String message, InitializeResponse data) {}

@@ -59,6 +59,8 @@ Consume order-service's refund-requested. Call Paystack's refund API, store refu
 Vendor ledger entries: rejection → vendor owes the full Paystack fee; customer cancel in PLACED and late payments → Meal Move pays the fee; forfeited payments → no refund, recorded only.
 Pending Paystack's answer: whose balance a split refund comes from. Put this behind a config flag mealmove.payments.refund-debits = MAIN_ACCOUNT (default) | SUBACCOUNT. With MAIN_ACCOUNT, record the refunded vendor share as vendor debt, recovered through transaction_charge on later orders.
 
+Decide a per-order cap on vendor-debt recovery (e.g. at most half the vendor's share) so a vendor never cooks for free. The cap lives in the fee-settings table (same PATCH flow) and is applied in SplitCalculator: any debt above the cap-of-the-current-order carries over to the next order rather than draining the vendor's whole share. Current Part 2 behaviour is "recover as much debt as fits" (capped only by the order total, with everything else as carry_over) because Part 3 hasn't landed; make the behaviour match this rule when the ledger ships.
+
 Part 4: riders (P5)
 
 Rider payout accounts follow the same rules as restaurants (up to 2, name match or admin review with the code), using Paystack transfer recipients instead of subaccounts.
