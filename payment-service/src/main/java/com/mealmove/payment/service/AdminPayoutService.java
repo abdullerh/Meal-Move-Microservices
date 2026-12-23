@@ -72,17 +72,33 @@ public class AdminPayoutService {
     @Transactional
     public PayoutAdminReview applyApproval(UUID adminUserId, UUID reviewId,
                                            ApproveReviewRequest body) {
+        // Peek review to resolve accountId, then account to resolve restaurantId - this is the
+        // identifying read, no row-lock yet. Standard lock order follows: restaurant first,
+        // then review FOR UPDATE, then account FOR UPDATE.
+        PayoutAdminReview peek = reviews.findById(reviewId)
+                .orElseThrow(() -> ApiException.notFound("REVIEW_NOT_FOUND",
+                        "No payout review with that id"));
+        UUID restaurantId = accounts.findById(peek.getAccountId())
+                .orElseThrow(() -> ApiException.notFound("PAYOUT_ACCOUNT_NOT_FOUND",
+                        "The payout account for this review no longer exists"))
+                .getRestaurantId();
+        locks.ensureRow(restaurantId);
+        locks.lock(restaurantId);
+
         PayoutAdminReview review = loadOpenForUpdate(reviewId);
         RestaurantPayoutAccount account = accounts.findByIdForUpdate(review.getAccountId())
                 .orElseThrow(() -> ApiException.notFound("PAYOUT_ACCOUNT_NOT_FOUND",
                         "The payout account for this review no longer exists"));
+        // Self-review check: an admin who also owns the account cannot approve or reject it.
+        if (adminUserId.equals(account.getOwnerUserId())) {
+            throw ApiException.forbidden("SELF_REVIEW_FORBIDDEN",
+                    "You cannot review your own payout account");
+        }
+        // Re-check status AFTER both locks.
         if (account.getStatus() != PayoutAccountStatus.PENDING_ADMIN_REVIEW) {
             throw ApiException.conflict("ACCOUNT_NOT_UNDER_REVIEW",
                     "This account is not under admin review");
         }
-
-        locks.ensureRow(account.getRestaurantId());
-        locks.lock(account.getRestaurantId());
 
         Instant now = clock.instant();
         review.setStatus(PayoutAdminReviewStatus.APPROVED);
@@ -98,10 +114,26 @@ public class AdminPayoutService {
 
     @Transactional
     public Decision applyRejection(UUID adminUserId, UUID reviewId, RejectReviewRequest body) {
+        // Standard lock order: peek review -> peek account -> restaurant lock -> review+account
+        // FOR UPDATE.
+        PayoutAdminReview peek = reviews.findById(reviewId)
+                .orElseThrow(() -> ApiException.notFound("REVIEW_NOT_FOUND",
+                        "No payout review with that id"));
+        UUID restaurantId = accounts.findById(peek.getAccountId())
+                .orElseThrow(() -> ApiException.notFound("PAYOUT_ACCOUNT_NOT_FOUND",
+                        "The payout account for this review no longer exists"))
+                .getRestaurantId();
+        locks.ensureRow(restaurantId);
+        locks.lock(restaurantId);
+
         PayoutAdminReview review = loadOpenForUpdate(reviewId);
         RestaurantPayoutAccount account = accounts.findByIdForUpdate(review.getAccountId())
                 .orElseThrow(() -> ApiException.notFound("PAYOUT_ACCOUNT_NOT_FOUND",
                         "The payout account for this review no longer exists"));
+        if (adminUserId.equals(account.getOwnerUserId())) {
+            throw ApiException.forbidden("SELF_REVIEW_FORBIDDEN",
+                    "You cannot review your own payout account");
+        }
         if (account.getStatus() != PayoutAccountStatus.PENDING_ADMIN_REVIEW) {
             throw ApiException.conflict("ACCOUNT_NOT_UNDER_REVIEW",
                     "This account is not under admin review");

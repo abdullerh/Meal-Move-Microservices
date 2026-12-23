@@ -338,6 +338,7 @@ class PayoutConfirmationServiceTest {
                 .createdAt(clock.instant().minusSeconds(60))
                 .build();
         when(tokens.findByTokenHash(hash)).thenReturn(Optional.of(tk));
+        when(accounts.findById(ACCOUNT_ID)).thenReturn(Optional.of(a));
         when(accounts.findByIdForUpdate(ACCOUNT_ID)).thenReturn(Optional.of(a));
 
         service.cancelHoldByToken(raw);
@@ -394,6 +395,8 @@ class PayoutConfirmationServiceTest {
                 .createdAt(clock.instant().minusSeconds(3600))
                 .build();
         when(tokens.findByTokenHash(hash)).thenReturn(Optional.of(tk));
+        // Peek the account so the lock order can resolve restaurantId before the expiry check.
+        when(accounts.findById(ACCOUNT_ID)).thenReturn(Optional.of(pendingAccount(null)));
 
         ApiException ex = assertThrows(ApiException.class, () -> service.cancelHoldByToken(raw));
         assertEquals("CANCEL_TOKEN_INVALID", ex.getCode());

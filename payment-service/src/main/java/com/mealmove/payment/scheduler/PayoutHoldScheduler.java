@@ -88,12 +88,16 @@ public class PayoutHoldScheduler {
 
     @Transactional
     public void promoteActivation(UUID accountId) {
+        // Standard lock order: peek account to resolve restaurantId, take the restaurant lock,
+        // THEN FOR UPDATE the account under both locks.
+        RestaurantPayoutAccount peek = accounts.findById(accountId).orElse(null);
+        if (peek == null) return;
+        locks.ensureRow(peek.getRestaurantId());
+        locks.lock(peek.getRestaurantId());
         RestaurantPayoutAccount account = accounts.findByIdForUpdate(accountId).orElse(null);
         if (account == null) return;
-        locks.ensureRow(account.getRestaurantId());
-        locks.lock(account.getRestaurantId());
-        // Re-check INSIDE the restaurant lock. A concurrent cancel-hold could have committed
-        // between our batch's findActivationHoldsDue() and our FOR UPDATE load - the account's
+        // Re-check INSIDE both locks. A concurrent cancel-hold could have committed between
+        // our batch's findActivationHoldsDue() and our FOR UPDATE load - the account's
         // current status is the source of truth; stale eligibility is ignored.
         if (account.getStatus() != PayoutAccountStatus.PENDING_ACTIVATION) return;
         if (account.getHoldUntil() == null || account.getHoldUntil().isAfter(clock.instant())) return;
@@ -102,10 +106,12 @@ public class PayoutHoldScheduler {
 
     @Transactional
     public void finaliseRemoval(UUID accountId) {
+        RestaurantPayoutAccount peek = accounts.findById(accountId).orElse(null);
+        if (peek == null) return;
+        locks.ensureRow(peek.getRestaurantId());
+        locks.lock(peek.getRestaurantId());
         RestaurantPayoutAccount account = accounts.findByIdForUpdate(accountId).orElse(null);
         if (account == null) return;
-        locks.ensureRow(account.getRestaurantId());
-        locks.lock(account.getRestaurantId());
         if (account.getStatus() != PayoutAccountStatus.PENDING_REMOVAL) return;
         if (account.getHoldUntil() == null || account.getHoldUntil().isAfter(clock.instant())) return;
         lifecycle.finaliseRemoval(account);
@@ -114,10 +120,12 @@ public class PayoutHoldScheduler {
 
     @Transactional
     public void rejectStaleUnconfirmed(UUID accountId) {
+        RestaurantPayoutAccount peek = accounts.findById(accountId).orElse(null);
+        if (peek == null) return;
+        locks.ensureRow(peek.getRestaurantId());
+        locks.lock(peek.getRestaurantId());
         RestaurantPayoutAccount account = accounts.findByIdForUpdate(accountId).orElse(null);
         if (account == null) return;
-        locks.ensureRow(account.getRestaurantId());
-        locks.lock(account.getRestaurantId());
         if (account.getStatus() != PayoutAccountStatus.PENDING_OWNER_CONFIRMATION) return;
         Instant cutoff = clock.instant().minus(payoutProperties.staleAfter());
         if (account.getCreatedAt().isAfter(cutoff)) return;

@@ -87,6 +87,7 @@ class PayoutHoldSchedulerTest {
         UUID id = UUID.randomUUID();
         RestaurantPayoutAccount due = pendingActivation(id, clock.instant().minusSeconds(60));
         when(accounts.findActivationHoldsDue(clock.instant())).thenReturn(List.of(due));
+        when(accounts.findById(id)).thenReturn(Optional.of(due));
         when(accounts.findByIdForUpdate(id)).thenReturn(Optional.of(due));
 
         scheduler.sweep();
@@ -112,6 +113,7 @@ class PayoutHoldSchedulerTest {
                 .updatedAt(clock.instant().minus(Duration.ofDays(30)))
                 .build();
         when(accounts.findActivationHoldsDue(clock.instant())).thenReturn(List.of(replacement));
+        when(accounts.findById(newId)).thenReturn(Optional.of(replacement));
         when(accounts.findByIdForUpdate(newId)).thenReturn(Optional.of(replacement));
         when(accounts.findByIdForUpdate(oldId)).thenReturn(Optional.of(oldActive));
 
@@ -141,6 +143,7 @@ class PayoutHoldSchedulerTest {
                 .updatedAt(clock.instant().minus(Duration.ofDays(1)))
                 .build();
         when(accounts.findRemovalHoldsDue(clock.instant())).thenReturn(List.of(row));
+        when(accounts.findById(id)).thenReturn(Optional.of(row));
         when(accounts.findByIdForUpdate(id)).thenReturn(Optional.of(row));
         when(accounts.existsByRestaurantIdAndStatus(RESTAURANT_ID, PayoutAccountStatus.ACTIVE))
                 .thenReturn(false);
@@ -167,6 +170,7 @@ class PayoutHoldSchedulerTest {
                 .updatedAt(clock.instant().minus(Duration.ofHours(25)))
                 .build();
         when(accounts.findStaleUnconfirmed(any())).thenReturn(List.of(stale));
+        when(accounts.findById(id)).thenReturn(Optional.of(stale));
         when(accounts.findByIdForUpdate(id)).thenReturn(Optional.of(stale));
         PayoutConfirmation c = PayoutConfirmation.builder()
                 .id(UUID.randomUUID()).accountId(id)

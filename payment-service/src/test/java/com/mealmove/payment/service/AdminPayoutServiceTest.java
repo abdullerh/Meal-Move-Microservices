@@ -92,7 +92,9 @@ class AdminPayoutServiceTest {
 
     @Test
     void approve_first_account_goes_ACTIVE_and_emits_payout_ready_changed() {
+        when(reviews.findById(REVIEW_ID)).thenReturn(Optional.of(openReview()));
         when(reviews.findByIdForUpdate(REVIEW_ID)).thenReturn(Optional.of(openReview()));
+        when(accounts.findById(ACCOUNT_ID)).thenReturn(Optional.of(underReview()));
         when(accounts.findByIdForUpdate(ACCOUNT_ID)).thenReturn(Optional.of(underReview()));
         when(accounts.existsByRestaurantIdAndStatus(RESTAURANT_ID, PayoutAccountStatus.ACTIVE))
                 .thenReturn(false);
@@ -113,7 +115,9 @@ class AdminPayoutServiceTest {
 
     @Test
     void approve_second_account_starts_hold_rather_than_activating() {
+        when(reviews.findById(REVIEW_ID)).thenReturn(Optional.of(openReview()));
         when(reviews.findByIdForUpdate(REVIEW_ID)).thenReturn(Optional.of(openReview()));
+        when(accounts.findById(ACCOUNT_ID)).thenReturn(Optional.of(underReview()));
         when(accounts.findByIdForUpdate(ACCOUNT_ID)).thenReturn(Optional.of(underReview()));
         when(accounts.existsByRestaurantIdAndStatus(RESTAURANT_ID, PayoutAccountStatus.ACTIVE))
                 .thenReturn(true);
@@ -129,7 +133,9 @@ class AdminPayoutServiceTest {
 
     @Test
     void reject_marks_account_REJECTED_notifies_owner_and_deactivates_the_subaccount() {
+        when(reviews.findById(REVIEW_ID)).thenReturn(Optional.of(openReview()));
         when(reviews.findByIdForUpdate(REVIEW_ID)).thenReturn(Optional.of(openReview()));
+        when(accounts.findById(ACCOUNT_ID)).thenReturn(Optional.of(underReview()));
         when(accounts.findByIdForUpdate(ACCOUNT_ID)).thenReturn(Optional.of(underReview()));
 
         service.reject(ADMIN_ID, REVIEW_ID, new RejectReviewRequest("Name did not match verified ID"));
@@ -150,7 +156,9 @@ class AdminPayoutServiceTest {
     void approve_already_decided_review_rejects_409() {
         PayoutAdminReview r = openReview();
         r.setStatus(PayoutAdminReviewStatus.APPROVED);
+        when(reviews.findById(REVIEW_ID)).thenReturn(Optional.of(r));
         when(reviews.findByIdForUpdate(REVIEW_ID)).thenReturn(Optional.of(r));
+        when(accounts.findById(ACCOUNT_ID)).thenReturn(Optional.of(underReview()));
 
         ApiException ex = assertThrows(ApiException.class, () -> service.approve(
                 ADMIN_ID, REVIEW_ID, new ApproveReviewRequest(null)));
@@ -160,7 +168,7 @@ class AdminPayoutServiceTest {
 
     @Test
     void approve_missing_review_404() {
-        when(reviews.findByIdForUpdate(REVIEW_ID)).thenReturn(Optional.empty());
+        when(reviews.findById(REVIEW_ID)).thenReturn(Optional.empty());
 
         ApiException ex = assertThrows(ApiException.class, () -> service.approve(
                 ADMIN_ID, REVIEW_ID, new ApproveReviewRequest(null)));
@@ -170,13 +178,51 @@ class AdminPayoutServiceTest {
 
     @Test
     void reject_still_decides_the_review_when_paystack_deactivation_fails() {
+        when(reviews.findById(REVIEW_ID)).thenReturn(Optional.of(openReview()));
         when(reviews.findByIdForUpdate(REVIEW_ID)).thenReturn(Optional.of(openReview()));
+        when(accounts.findById(ACCOUNT_ID)).thenReturn(Optional.of(underReview()));
         when(accounts.findByIdForUpdate(ACCOUNT_ID)).thenReturn(Optional.of(underReview()));
         doThrow(new RuntimeException("paystack 503")).when(paystack).deactivateSubaccount(anyString());
 
         PayoutAdminReviewResponse resp = service.reject(ADMIN_ID, REVIEW_ID,
                 new RejectReviewRequest("No"));
         assertEquals(PayoutAdminReviewStatus.REJECTED, resp.status());
+    }
+
+    @Test
+    void approve_returns_403_SELF_REVIEW_FORBIDDEN_when_admin_owns_the_account() {
+        when(reviews.findById(REVIEW_ID)).thenReturn(Optional.of(openReview()));
+        when(reviews.findByIdForUpdate(REVIEW_ID)).thenReturn(Optional.of(openReview()));
+        when(accounts.findById(ACCOUNT_ID)).thenReturn(Optional.of(underReview()));
+        when(accounts.findByIdForUpdate(ACCOUNT_ID)).thenReturn(Optional.of(underReview()));
+
+        // Admin is the account's owner.
+        ApiException ex = assertThrows(ApiException.class, () -> service.approve(
+                OWNER_ID, REVIEW_ID, new ApproveReviewRequest("called myself")));
+        assertEquals("SELF_REVIEW_FORBIDDEN", ex.getCode());
+        assertEquals(403, ex.getStatus().value());
+
+        // No mutations happen.
+        verify(accounts, never()).save(any(RestaurantPayoutAccount.class));
+        verify(reviews, never()).save(any(PayoutAdminReview.class));
+        verifyNoInteractions(paystack);
+    }
+
+    @Test
+    void reject_returns_403_SELF_REVIEW_FORBIDDEN_when_admin_owns_the_account() {
+        when(reviews.findById(REVIEW_ID)).thenReturn(Optional.of(openReview()));
+        when(reviews.findByIdForUpdate(REVIEW_ID)).thenReturn(Optional.of(openReview()));
+        when(accounts.findById(ACCOUNT_ID)).thenReturn(Optional.of(underReview()));
+        when(accounts.findByIdForUpdate(ACCOUNT_ID)).thenReturn(Optional.of(underReview()));
+
+        ApiException ex = assertThrows(ApiException.class, () -> service.reject(
+                OWNER_ID, REVIEW_ID, new RejectReviewRequest("just testing")));
+        assertEquals("SELF_REVIEW_FORBIDDEN", ex.getCode());
+        assertEquals(403, ex.getStatus().value());
+
+        verify(accounts, never()).save(any(RestaurantPayoutAccount.class));
+        verify(reviews, never()).save(any(PayoutAdminReview.class));
+        verifyNoInteractions(paystack);
     }
 
     private static final class ZeroRandom extends SecureRandom {

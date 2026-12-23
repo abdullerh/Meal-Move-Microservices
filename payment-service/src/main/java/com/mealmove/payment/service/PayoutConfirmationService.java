@@ -143,6 +143,15 @@ public class PayoutConfirmationService {
      */
     @Transactional
     public ConfirmResult applyConfirmation(UUID accountId, String code) {
+        // Standard lock order: resolve restaurantId with a peek, take the restaurant lock,
+        // THEN FOR UPDATE the account under both locks. Keeping this order consistent across
+        // every path that touches both locks avoids restaurant/account deadlocks.
+        UUID restaurantId = accounts.findById(accountId)
+                .orElseThrow(() -> ApiException.notFound("PAYOUT_ACCOUNT_NOT_FOUND",
+                        "No payout account with that id"))
+                .getRestaurantId();
+        locks.ensureRow(restaurantId);
+        locks.lock(restaurantId);
         RestaurantPayoutAccount account = accounts.findByIdForUpdate(accountId)
                 .orElseThrow(() -> ApiException.notFound("PAYOUT_ACCOUNT_NOT_FOUND",
                         "No payout account with that id"));
@@ -150,8 +159,7 @@ public class PayoutConfirmationService {
                 .orElseThrow(() -> ApiException.conflict("NO_OPEN_CONFIRMATION",
                         "There is no open confirmation on this account"));
 
-        // Account-state precondition BEFORE any write. These reject the request without
-        // mutating the confirmation row.
+        // Re-check account state AFTER both locks, BEFORE any write.
         if (confirmation.getKind() == PayoutConfirmationKind.REMOVAL) {
             if (account.getStatus() != PayoutAccountStatus.ACTIVE) {
                 throw ApiException.conflict("ACCOUNT_NOT_ACTIVE",
@@ -185,11 +193,8 @@ public class PayoutConfirmationService {
         confirmation.setDecidedAt(now);
         confirmations.save(confirmation);
 
-        // Lock the restaurant row for every lifecycle transition below. This is held for the
-        // whole tx so no concurrent submit can race the primary slot.
-        locks.ensureRow(account.getRestaurantId());
-        locks.lock(account.getRestaurantId());
-
+        // Restaurant lock already held from the top of this method - lifecycle methods are
+        // safe to call.
         if (confirmation.getKind() == PayoutConfirmationKind.REMOVAL) {
             lifecycle.startRemovalHold(account);
         } else { // ADD
@@ -225,16 +230,22 @@ public class PayoutConfirmationService {
 
     @Transactional
     public void applyResend(UUID accountId, String callerFullName) {
-        // FOR UPDATE serialises against the hold scheduler's rejectStaleUnconfirmed - if the
-        // scheduler already rejected the account, our status check below throws CANNOT_RESEND.
+        // Standard lock order: restaurant first (resolved by a peek), then account FOR UPDATE.
+        // This serialises with the scheduler's rejectStaleUnconfirmed on both locks, so a
+        // resend and a stale-reject can't interleave.
+        UUID restaurantId = accounts.findById(accountId)
+                .orElseThrow(() -> ApiException.notFound("PAYOUT_ACCOUNT_NOT_FOUND", "no account"))
+                .getRestaurantId();
+        locks.ensureRow(restaurantId);
+        locks.lock(restaurantId);
         RestaurantPayoutAccount account = accounts.findByIdForUpdate(accountId)
                 .orElseThrow(() -> ApiException.notFound("PAYOUT_ACCOUNT_NOT_FOUND", "no account"));
         PayoutConfirmation confirmation = confirmations
                 .findByAccountIdOrderByCreatedAtDesc(accountId).stream().findFirst()
                 .orElseThrow(() -> ApiException.conflict("NO_OPEN_CONFIRMATION",
                         "There is no confirmation on this account"));
-        // Guard the account state against a confirmation whose account has moved on (REJECTED
-        // by the scheduler, REMOVED by a finaliser, CANCELLED by the owner, etc.).
+        // Re-check status AFTER both locks. The scheduler could have REJECTED the account
+        // between our peek and our FOR UPDATE load; owner cancel could have CANCELLED it; etc.
         if (confirmation.getKind() == PayoutConfirmationKind.ADD
                 && account.getStatus() != PayoutAccountStatus.PENDING_OWNER_CONFIRMATION) {
             throw ApiException.conflict("CANNOT_RESEND",
@@ -281,13 +292,17 @@ public class PayoutConfirmationService {
 
     @Transactional
     public RestaurantPayoutAccount applyCancel(UUID accountId) {
+        // Standard lock order: restaurant first (resolved by a peek), then account FOR UPDATE.
+        UUID restaurantId = accounts.findById(accountId)
+                .orElseThrow(() -> ApiException.notFound("PAYOUT_ACCOUNT_NOT_FOUND", "no account"))
+                .getRestaurantId();
+        locks.ensureRow(restaurantId);
+        locks.lock(restaurantId);
         RestaurantPayoutAccount account = accounts.findByIdForUpdate(accountId)
                 .orElseThrow(() -> ApiException.notFound("PAYOUT_ACCOUNT_NOT_FOUND", "no account"));
-        locks.ensureRow(account.getRestaurantId());
-        locks.lock(account.getRestaurantId());
-        // Re-check INSIDE the restaurant lock: the scheduler could have promoted or finalised
-        // this account between our batch read and our FOR UPDATE load, in which case there's
-        // no hold to cancel.
+        // Status is re-checked INSIDE both locks by cancelHold(): the scheduler could have
+        // promoted or finalised this account between our peek and our FOR UPDATE load, in
+        // which case there's no hold to cancel.
         return cancelHold(account);
     }
 
@@ -296,19 +311,27 @@ public class PayoutConfirmationService {
         PayoutHoldCancelToken token = tokens.findByTokenHash(tokenHash)
                 .orElseThrow(() -> ApiException.notFound("CANCEL_TOKEN_INVALID",
                         "This cancel link is not valid"));
+        // Peek the account to resolve the restaurant id for the lock order. Token.accountId
+        // never changes once the token is issued, so this read-without-lock is safe.
+        RestaurantPayoutAccount peek = accounts.findById(token.getAccountId())
+                .orElseThrow(() -> ApiException.notFound("CANCEL_TOKEN_INVALID",
+                        "This cancel link is no longer valid"));
+        locks.ensureRow(peek.getRestaurantId());
+        locks.lock(peek.getRestaurantId());
+        // Re-read the token under the restaurant lock so a concurrent cancel-by-owner can't
+        // consume the same token twice.
+        PayoutHoldCancelToken fresh = tokens.findByTokenHash(tokenHash)
+                .orElseThrow(() -> ApiException.notFound("CANCEL_TOKEN_INVALID",
+                        "This cancel link is no longer valid"));
         Instant now = clock.instant();
-        if (token.getConsumedAt() != null || !token.getExpiresAt().isAfter(now)) {
+        if (fresh.getConsumedAt() != null || !fresh.getExpiresAt().isAfter(now)) {
             throw ApiException.notFound("CANCEL_TOKEN_INVALID",
                     "This cancel link is no longer valid");
         }
         RestaurantPayoutAccount account = accounts.findByIdForUpdate(token.getAccountId())
                 .orElseThrow(() -> ApiException.notFound("CANCEL_TOKEN_INVALID",
                         "This cancel link is no longer valid"));
-        locks.ensureRow(account.getRestaurantId());
-        locks.lock(account.getRestaurantId());
-        // Status re-check lives inside cancelHold(): if the scheduler already promoted or
-        // finalised, we throw NOT_IN_HOLD (mapped to CANCEL_TOKEN_INVALID 404 at the caller
-        // boundary so a stale link never reveals the account's new state).
+        // cancelHold() re-checks the status under both locks.
         return cancelHold(account);
     }
 
