@@ -27,6 +27,9 @@ public class SecurityConfig {
                 .authorizeHttpRequests(a -> a
                         .requestMatchers("/actuator/health/**").permitAll()
                         .requestMatchers(HttpMethod.POST, "/api/v1/payments/webhooks/paystack").permitAll()
+                        // "This wasn't me" link from SMS/email. The URL token itself is the
+                        // proof-of-ownership; a wrong token returns 404 without disclosing state.
+                        .requestMatchers(HttpMethod.POST, "/api/v1/payouts/cancel-hold/**").permitAll()
                         // /paystack-fake/** paths are matched by PaystackFakeSecurityConfig's
                         // own filter chain under the paystack-local profile; outside the profile
                         // the fake controller is not registered, so no rule is needed here.

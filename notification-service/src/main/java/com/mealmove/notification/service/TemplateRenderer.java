@@ -23,7 +23,7 @@ import java.util.Set;
 public class TemplateRenderer {
 
     /** Hard-coded set: templates whose body MUST never be stored as an in-app notification. */
-    public static final Set<String> CODE_CARRYING_TEMPLATES = Set.of("OTP_CODE", "PAYOUT_CHANGE_REQUESTED");
+    public static final Set<String> CODE_CARRYING_TEMPLATES = Set.of("OTP_CODE", "PAYOUT_CONFIRM_CODE");
 
     /**
      * The redacted body + subject that replaces the original once the delivery is terminal.

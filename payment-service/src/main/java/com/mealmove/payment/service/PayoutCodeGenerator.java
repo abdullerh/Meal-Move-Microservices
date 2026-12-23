@@ -1,24 +1,22 @@
 package com.mealmove.payment.service;
 
+import org.springframework.stereotype.Component;
+
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.security.SecureRandom;
 
 /**
- * Generates a 6-digit admin-review code and its SHA-256 hash. The raw code is sent to the
- * owner via notification-service and never persisted; the hash is stored on the request.
+ * Generates a 6-digit owner-confirmation code and its SHA-256 hash. The raw code is sent by
+ * SMS only and never persisted; the hash is stored on the confirmation row.
  */
+@Component
 public final class PayoutCodeGenerator {
 
     private final SecureRandom random;
 
-    public PayoutCodeGenerator() {
-        this.random = new SecureRandom();
-    }
-
-    /** Package-private: used by tests to inject a deterministic source. */
-    PayoutCodeGenerator(SecureRandom random) {
+    public PayoutCodeGenerator(SecureRandom random) {
         this.random = random;
     }
 
@@ -28,8 +26,8 @@ public final class PayoutCodeGenerator {
         return new Generated(code, sha256(code));
     }
 
-    /** Package-private: used by approve/reject to compare against a stored hash. */
-    static String sha256(String code) {
+    /** Used by approve/reject to compare against a stored hash, and by cancel-token hashing. */
+    public static String sha256(String code) {
         try {
             MessageDigest md = MessageDigest.getInstance("SHA-256");
             byte[] bytes = md.digest(code.getBytes(StandardCharsets.UTF_8));

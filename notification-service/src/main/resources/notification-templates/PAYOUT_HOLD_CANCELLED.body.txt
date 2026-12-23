@@ -1,0 +1,1 @@
+The change to your payout account at {bankName} ending {accountLast4} was cancelled. Your existing active payout account, if any, is unaffected.

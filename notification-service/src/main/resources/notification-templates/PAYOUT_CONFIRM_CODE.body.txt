@@ -1,0 +1,1 @@
+Meal Move: Your payout account code is {code}. It expires in 30 minutes. Only enter it in the Meal Move app. If you didn't request this, ignore this message.

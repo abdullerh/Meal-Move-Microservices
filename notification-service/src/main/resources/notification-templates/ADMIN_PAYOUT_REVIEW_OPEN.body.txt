@@ -1,0 +1,1 @@
+A payout name-mismatch review is open. Restaurant {restaurantId}, account at {bankName} ending {accountLast4}. The owner has already SMS-confirmed the account; your job is to decide whether the name mismatch is OK. Owner's reason: {ownerReason}. A phone call is optional; if you make one, record a short call note on the review page.

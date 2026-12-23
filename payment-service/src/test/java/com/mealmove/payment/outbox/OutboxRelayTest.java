@@ -42,8 +42,8 @@ class OutboxRelayTest {
     }
 
     @Test
-    void PAYOUT_CHANGE_REQUESTED_notification_is_code_carrying() {
-        assertTrue(relay().isCodeCarrying(envelope("notification-requested", "PAYOUT_CHANGE_REQUESTED")));
+    void PAYOUT_CONFIRM_CODE_notification_is_code_carrying() {
+        assertTrue(relay().isCodeCarrying(envelope("notification-requested", "PAYOUT_CONFIRM_CODE")));
     }
 
     @Test
@@ -67,7 +67,7 @@ class OutboxRelayTest {
                 .eventType("PaymentSucceededEvent")
                 .topic("payment-succeeded")
                 .payload("""
-                        {"payload":{"template":"PAYOUT_CHANGE_REQUESTED"}}
+                        {"payload":{"template":"PAYOUT_CONFIRM_CODE"}}
                         """)
                 .build();
         assertFalse(relay().isCodeCarrying(event));

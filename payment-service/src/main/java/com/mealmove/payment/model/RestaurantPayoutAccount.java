@@ -49,6 +49,22 @@ public class RestaurantPayoutAccount {
     @Builder.Default
     private boolean primary = false;
 
+    /** The owner's typed reason when the name mismatched at submit time. Null otherwise. */
+    @Column(name = "owner_submitted_reason", columnDefinition = "TEXT")
+    private String ownerSubmittedReason;
+
+    /** Set when the owner SMS-confirms. Null while still PENDING_OWNER_CONFIRMATION. */
+    @Column(name = "confirmed_at")
+    private Instant confirmedAt;
+
+    /** When the 24-hour activation or removal hold ends. Null outside a hold. */
+    @Column(name = "hold_until")
+    private Instant holdUntil;
+
+    /** When this row is a replacement, the sibling ACTIVE account it takes over from. */
+    @Column(name = "replaces_account_id")
+    private UUID replacesAccountId;
+
     @Column(name = "created_at", nullable = false, updatable = false)
     private Instant createdAt;
 

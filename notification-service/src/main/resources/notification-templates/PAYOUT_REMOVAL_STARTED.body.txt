@@ -1,0 +1,1 @@
+Hi {fullName}, your payout account at {bankName} ending {accountLast4} will be removed at {holdUntilIso} (24 hours from now). If this wasn't you, cancel the removal here: {cancelUrl}

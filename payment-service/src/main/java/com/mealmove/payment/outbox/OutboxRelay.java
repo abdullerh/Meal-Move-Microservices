@@ -39,7 +39,7 @@ public class OutboxRelay {
      * so the raw code never sits in the audit trail waiting for the 7-day cleanup. Must stay
      * in sync with notification-service's {@code TemplateRenderer.CODE_CARRYING_TEMPLATES}.
      */
-    static final Set<String> CODE_CARRYING_TEMPLATES = Set.of("OTP_CODE", "PAYOUT_CHANGE_REQUESTED");
+    static final Set<String> CODE_CARRYING_TEMPLATES = Set.of("OTP_CODE", "PAYOUT_CONFIRM_CODE");
 
     private final OutboxEventRepository repository;
     private final KafkaTemplate<String, String> kafkaTemplate;

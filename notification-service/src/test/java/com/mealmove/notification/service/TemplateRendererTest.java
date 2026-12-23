@@ -25,7 +25,7 @@ class TemplateRendererTest {
     @Test
     void codeCarryingSetKnowsTheTemplates() {
         assertThat(renderer.isCodeCarrying("OTP_CODE")).isTrue();
-        assertThat(renderer.isCodeCarrying("PAYOUT_CHANGE_REQUESTED")).isTrue();
+        assertThat(renderer.isCodeCarrying("PAYOUT_CONFIRM_CODE")).isTrue();
         assertThat(renderer.isCodeCarrying("PAYOUT_ACCOUNT_ADDED")).isFalse();
     }
 

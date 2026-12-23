@@ -5,5 +5,5 @@ import org.springframework.context.annotation.Configuration;
 
 @Configuration
 @EnableConfigurationProperties({PaystackProperties.class, OrderClientProperties.class,
-        VendorClientProperties.class, PaymentProperties.class})
+        VendorClientProperties.class, PaymentProperties.class, PayoutProperties.class})
 public class ClientPropertiesConfig {}

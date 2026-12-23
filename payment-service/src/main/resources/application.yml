@@ -101,3 +101,12 @@ mealmove:
     verify-min-interval: 60s
     # How often the reverification scheduler sweeps.
     reverify-sweep-interval: 60000
+  payout:
+    # Base URL used to build the "this wasn't me" cancel link in SMS/email. The link carries
+    # a single-use token: /payouts/cancel-hold/{token}. Set to the public app URL in prod.
+    cancel-link-base: ${PAYOUT_CANCEL_LINK_BASE:http://localhost:3000}
+    # How often the hold scheduler promotes PENDING_ACTIVATION, finalises PENDING_REMOVAL
+    # and rejects stale PENDING_OWNER_CONFIRMATION rows.
+    hold-sweep-interval: 60000
+    # PENDING_OWNER_CONFIRMATION rows past this age are auto-rejected.
+    stale-after: 24h

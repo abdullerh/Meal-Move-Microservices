@@ -1,0 +1,1 @@
+Hi {fullName}, your new payout account at {bankName} ending {accountLast4} will become active at {holdUntilIso} (24 hours from now). If this wasn't you, cancel it here: {cancelUrl}
