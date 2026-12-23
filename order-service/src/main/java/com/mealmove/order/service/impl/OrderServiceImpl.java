@@ -465,18 +465,23 @@ public class OrderServiceImpl implements OrderService {
     }
 
     /**
-     * Requests a late-payment refund: payment arrived after the timeout job cancelled the order.
-     * The customer absorbs the Paystack fee (the window had closed on their side).
+     * Requests a late-payment refund: payment arrived after the timeout job cancelled the
+     * order, OR after an earlier attempt was marked payment_status=FAILED and never retried.
+     * Meal Move pays the Paystack fee (per docs/payment-service-plan.md).
+     *
+     * <p>The old guard required {@code payment_status=UNPAID}, which is wrong once
+     * payment-service's webhook has set FAILED: the money has still been taken, the
+     * customer still needs a refund.
      */
     @Transactional
     public void requestLatePaymentRefund(UUID orderId, BigDecimal amount) {
         CustomerOrder order = repository.findById(orderId).orElseThrow(OrderNotFoundException::new);
-        // Guard against double-firing: only trigger if we haven't already asked for a refund.
-        if (order.getPaymentStatus() != PaymentStatus.UNPAID) return;
+        PaymentStatus p = order.getPaymentStatus();
+        if (p != PaymentStatus.UNPAID && p != PaymentStatus.FAILED) return;
         order.setPaymentStatus(PaymentStatus.REFUND_PENDING);
         eventPublisher.publishEvent(new RefundRequestedEvent(
                 order.getId(), amount, RefundRequestedEvent.Reason.LATE_PAYMENT.name(),
-                RefundRequestedEvent.FeeBearer.CUSTOMER, clock.instant()));
+                RefundRequestedEvent.FeeBearer.PLATFORM, clock.instant()));
     }
 
     /** Cancels an AWAITING_PAYMENT order that has run past its payment window. */
