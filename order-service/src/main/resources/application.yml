@@ -5,8 +5,8 @@ spring:
     name: order-service
   datasource:
     url: jdbc:postgresql://localhost:5432/order_db
-    username: ${DB_USERNAME:mealmove}
-    password: ${DB_PASSWORD:12345678}
+    username: ${DB_USERNAME}
+    password: ${DB_PASSWORD}
   jpa:
     open-in-view: false
     hibernate:

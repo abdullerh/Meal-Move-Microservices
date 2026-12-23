@@ -6,8 +6,8 @@ spring:
     name: notification-service
   datasource:
     url: jdbc:postgresql://localhost:5432/notification_db
-    username: ${DB_USERNAME:mealmove}
-    password: ${DB_PASSWORD:mealmove_dev}
+    username: ${DB_USERNAME}
+    password: ${DB_PASSWORD}
   jpa:
     open-in-view: false
     hibernate:
