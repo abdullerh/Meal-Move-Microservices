@@ -50,6 +50,19 @@ public class FallbackController {
                 "The notification service is temporarily unavailable. Please try again shortly.");
     }
 
+    @RequestMapping("/fallback/payment-service")
+    public ResponseEntity<Map<String, Object>> paymentServiceUnavailable() {
+        return build("PAYMENT_SERVICE_UNAVAILABLE",
+                "The payment service is temporarily unavailable. Please try again shortly.");
+    }
+
+    /** Dedicated fallback for the Paystack webhook so retries hit this breaker in isolation. */
+    @RequestMapping("/fallback/payment-webhook")
+    public ResponseEntity<Map<String, Object>> paymentWebhookUnavailable() {
+        return build("PAYMENT_WEBHOOK_UNAVAILABLE",
+                "The payment webhook endpoint is temporarily unavailable. Please try again shortly.");
+    }
+
     private ResponseEntity<Map<String, Object>> build(String code, String message) {
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("timestamp", Instant.now().toString());

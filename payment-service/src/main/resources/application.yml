@@ -1,0 +1,87 @@
+server:
+  port: 8084
+spring:
+  application:
+    name: payment-service
+  datasource:
+    url: jdbc:postgresql://localhost:5432/payment_db
+    # No defaults - payment-service MUST have real credentials or fail to start.
+    username: ${DB_USERNAME}
+    password: ${DB_PASSWORD}
+  jpa:
+    open-in-view: false
+    hibernate:
+      ddl-auto: validate
+  flyway:
+    enabled: true
+    locations: classpath:db/migration
+  kafka:
+    bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:localhost:9092}
+    producer:
+      acks: all
+      key-serializer: org.apache.kafka.common.serialization.StringSerializer
+      # Outbox relay writes already-serialized envelope JSON, so push raw strings.
+      value-serializer: org.apache.kafka.common.serialization.StringSerializer
+      properties:
+        enable.idempotence: true
+    consumer:
+      group-id: payment-service
+      key-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+      # Consumers parse the envelope JSON themselves to pull eventId for dedup.
+      value-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+      auto-offset-reset: earliest
+    template:
+      observation-enabled: true
+    listener:
+      observation-enabled: true
+  security:
+    oauth2:
+      resourceserver:
+        jwt:
+          jwk-set-uri: ${AUTH_SERVICE_URL:http://localhost:8081}/.well-known/jwks.json
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,prometheus
+  endpoint:
+    health:
+      probes:
+        enabled: true
+  health:
+    livenessstate:
+      enabled: true
+    readinessstate:
+      enabled: true
+  tracing:
+    sampling:
+      probability: ${TRACING_SAMPLING_PROBABILITY:1.0}
+    propagation:
+      type: W3C
+
+mealmove:
+  order-service-url: ${ORDER_SERVICE_URL:http://localhost:8083}
+  order-client:
+    # Sized against the gateway's 10s payments-route cap. Initialize does ONE order-service
+    # call before we spend the remaining budget on Paystack initialize. See
+    # OrderClientConfig for the budget math.
+    connect-timeout: 2s
+    read-timeout: 6s
+  paystack:
+    base-url: ${PAYSTACK_BASE_URL:https://api.paystack.co}
+    # Required. The app fails to start if this is missing (see PaystackProperties.secretKey).
+    # Never log this value or echo it in a response.
+    secret-key: ${PAYSTACK_SECRET_KEY}
+    connect-timeout: 2s
+    read-timeout: 6s
+  payment:
+    # The order-service window is 20m; initialize refuses when fewer than this remains.
+    window-closing-grace: 2m
+    # A PENDING attempt younger than this is reused instead of creating a new one, so a
+    # customer who taps "pay" twice doesn't lose the authorization_url they already have.
+    pending-reuse-window: 5m
+    # The scheduler re-verifies PENDING attempts older than this via Paystack, so a dropped
+    # webhook can't leave an order in limbo. Plan says 3 minutes.
+    reverify-after: 3m
+    # How often the reverification scheduler sweeps.
+    reverify-sweep-interval: 60000

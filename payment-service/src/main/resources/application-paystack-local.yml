@@ -1,0 +1,7 @@
+# Local verification profile: redirect the PaystackClient at payment-service's own
+# in-process fake (PaystackFakeController, which is also gated on this profile) so we can
+# simulate every happy-path and failure case without hitting the internet. Never enable
+# this profile in anything that resembles production.
+mealmove:
+  paystack:
+    base-url: http://localhost:8084/paystack-fake

@@ -28,6 +28,16 @@ resilience4j:
         failure-rate-threshold: 50
         wait-duration-in-open-state: 10s
         permitted-number-of-calls-in-half-open-state: 3
+      paymentServiceCB:
+        sliding-window-size: 10
+        failure-rate-threshold: 50
+        wait-duration-in-open-state: 10s
+        permitted-number-of-calls-in-half-open-state: 3
+      paymentWebhookCB:
+        sliding-window-size: 10
+        failure-rate-threshold: 50
+        wait-duration-in-open-state: 10s
+        permitted-number-of-calls-in-half-open-state: 3
   timelimiter:
     instances:
       authServiceCB:
@@ -38,6 +48,15 @@ resilience4j:
         timeout-duration: 6s
       notificationServiceCB:
         timeout-duration: 6s
+      paymentServiceCB:
+        # Initialize does an order-service RPC + a Paystack initialize call, both outside a DB tx.
+        # The service's own order-client/paystack-client timeouts (connect=2s, read=6s each) keep
+        # the worst case inside 10s, matching the budget in PaystackClientConfig.
+        timeout-duration: 10s
+      paymentWebhookCB:
+        # Paystack's webhook retries aggressively; a 10s ceiling leaves room for signature
+        # verification + Paystack verify RPC + the short DB tx that applies the result.
+        timeout-duration: 10s
 
 spring:
   application:
@@ -101,6 +120,31 @@ spring:
                   args:
                     id: notificationServiceCB
                     fallbackUri: forward:/fallback/notification-service
+
+            # Paystack calls this one with no bearer; the service verifies the HMAC itself.
+            # Lives on its own route so we can keep the body byte-identical (no body-rewriting
+            # filters) and so webhook failures don't share a breaker with customer traffic.
+            # MUST be listed before the generic /api/v1/payments/** route below.
+            - id: payment-webhooks
+              uri: ${PAYMENT_SERVICE_URL:http://localhost:8084}
+              order: -5
+              predicates:
+                - Path=/api/v1/payments/webhooks/**
+              filters:
+                - name: CircuitBreaker
+                  args:
+                    id: paymentWebhookCB
+                    fallbackUri: forward:/fallback/payment-webhook
+
+            - id: payment-service
+              uri: ${PAYMENT_SERVICE_URL:http://localhost:8084}
+              predicates:
+                - Path=/api/v1/payments/**,/api/v1/payouts/**
+              filters:
+                - name: CircuitBreaker
+                  args:
+                    id: paymentServiceCB
+                    fallbackUri: forward:/fallback/payment-service
 
   security:
     oauth2:
