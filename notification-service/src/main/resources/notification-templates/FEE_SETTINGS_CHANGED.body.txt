@@ -1,0 +1,1 @@
+The Paystack split-fee settings just changed. Percent: {oldPercentBps} → {newPercentBps} bps. Flat fee: {oldFlatFeeKobo} → {newFlatFeeKobo} kobo (waived below {oldWaiveFlatBelowKobo} → {newWaiveFlatBelowKobo} kobo). Fee cap: {oldCapFeeKobo} → {newCapFeeKobo} kobo. Changed by user {changedBy}. Reason: {reason}. New vendor-split calculations use these values immediately.
