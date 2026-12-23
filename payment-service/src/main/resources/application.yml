@@ -80,8 +80,19 @@ mealmove:
     # A PENDING attempt younger than this is reused instead of creating a new one, so a
     # customer who taps "pay" twice doesn't lose the authorization_url they already have.
     pending-reuse-window: 5m
-    # The scheduler re-verifies PENDING attempts older than this via Paystack, so a dropped
-    # webhook can't leave an order in limbo. Plan says 3 minutes.
-    reverify-after: 3m
+    # Phase A (early catch-up): Paystack's status is re-checked for a PENDING attempt this
+    # long after initialize. Phase A ONLY applies success - a non-success response leaves
+    # the attempt PENDING so a slow user doesn't lose their window.
+    early-reverify-after: 2m
+    # Phase B (final sweep): one last verify this long after the order's payment window
+    # closed. Success is applied (late recovery); anything else becomes ABANDONED, no
+    # payment-failed event (order-service has already cancelled the order).
+    final-reverify-grace: 2m
+    # Phase B stops sweeping an attempt older than this. Long enough to catch Paystack's
+    # delayed webhooks, short enough to keep the sweep from hammering old rows forever.
+    late-recovery-window: 48h
+    # Minimum gap between successive verify calls for the same attempt. Kept short so a
+    # fresh webhook miss is still caught within one sweep interval.
+    verify-min-interval: 60s
     # How often the reverification scheduler sweeps.
     reverify-sweep-interval: 60000

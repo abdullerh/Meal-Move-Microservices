@@ -84,6 +84,8 @@ Service URLs come from env vars with localhost defaults, e.g. `${VENDOR_SERVICE_
 3. vendor-service: a VENDOR REVOKED event is currently skipped; revoking the role should remove or downgrade the vendor profile and badge.
 4. Kafka consumers drop malformed messages with a WARN; add a dead-letter topic before launch.
 5. auth-server doesn't publish a contact-changed event; if a user changes their email or phone, notification-service's directory goes stale.
+6. Part 3 must scan for unrefunded late payments, not rely only on `refund-requested` messages (Kafka retention). The source of truth is `payment_attempts.needs_refund=true` plus order-service's `payment_status=REFUND_PENDING`; a scheduled reconciler should pick up rows whose Kafka event was lost or arrived before the consumer was ready.
+7. After stopping a service on Windows, check its port is free and kill the leftover `java.exe` if needed. The harness's `TaskStop` on Git Bash does not reliably reap native `java.exe` children; always verify with `Get-NetTCPConnection -LocalPort <port>` (or `netstat -ano | findstr :<port>`) and `Stop-Process -Id <pid> -Force` the owner when it's still bound.
 
 ## Frontend TODO
 - Show a 20-minute payment countdown on checkout, using `OrderResponse.paymentExpiresAt` (server-side source of truth; frontend only displays it).

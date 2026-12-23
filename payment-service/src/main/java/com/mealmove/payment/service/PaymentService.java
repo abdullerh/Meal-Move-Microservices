@@ -80,7 +80,8 @@ public class PaymentService {
                     (now.toEpochMilli() - reused.getInitializedAt().toEpochMilli()) / 1000);
             return respond(reused);
         }
-        ReservationOutcome outcome = self.reserveNewAttempt(orderId, callerId, amountKobo, now);
+        ReservationOutcome outcome = self.reserveNewAttempt(
+                orderId, callerId, amountKobo, now, order.paymentExpiresAt());
         PaymentAttempt attempt = outcome.row();
         if (outcome.concurrentWinner()) {
             if (attempt.getAuthorizationUrl() != null) {
@@ -147,7 +148,8 @@ public class PaymentService {
      * and return the winner, marked via {@link ReservationOutcome#concurrentWinner()}.
      */
     @Transactional
-    public ReservationOutcome reserveNewAttempt(UUID orderId, UUID customerId, long amountKobo, Instant now) {
+    public ReservationOutcome reserveNewAttempt(UUID orderId, UUID customerId, long amountKobo,
+                                                Instant now, Instant orderPaymentExpiresAt) {
         int nextAttemptNo = attempts.maxAttemptNoForOrder(orderId) + 1;
         String reference = "MM-" + orderId + "-" + nextAttemptNo;
         PaymentAttempt row = PaymentAttempt.builder()
@@ -160,6 +162,7 @@ public class PaymentService {
                 .currency("NGN")
                 .status(AttemptStatus.PENDING)
                 .initializedAt(now)
+                .orderPaymentExpiresAt(orderPaymentExpiresAt)
                 .build();
         try {
             return new ReservationOutcome(attempts.save(row), false);

@@ -31,7 +31,11 @@ public class PaymentAttempt {
     @Column(name = "failure_message", columnDefinition = "text")          private String failureMessage;
     @Column(name = "initialized_at",  nullable = false, updatable = false) private Instant initializedAt;
     @Column(name = "finalized_at")                                        private Instant finalizedAt;
-    /** True when this attempt succeeded at Paystack but the amount/currency didn't match: Part 3 auto-refunds. */
+    /** Copy of the order's payment-window close, snapshotted at initialize. NULL on V1 rows. */
+    @Column(name = "order_payment_expires_at")                            private Instant orderPaymentExpiresAt;
+    /** Last Paystack verify call for this attempt. Scheduler uses it to avoid hammering. */
+    @Column(name = "last_verified_at")                                    private Instant lastVerifiedAt;
+    /** True when Paystack took money we can't accept: double-charge, late-success race, or mismatch. Part 3 refunds. */
     @Column(name = "needs_refund", nullable = false)                      private boolean needsRefund;
     @Version @Column(nullable = false) private long version;
 }

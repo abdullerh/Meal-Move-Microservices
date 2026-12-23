@@ -12,6 +12,8 @@ import org.springframework.stereotype.Service;
 import org.springframework.web.client.ResourceAccessException;
 import org.springframework.web.client.RestClient;
 
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
 
@@ -20,9 +22,17 @@ import java.util.Map;
  * {@link com.mealmove.payment.config.PaystackClientConfig}). Every call here happens OUTSIDE
  * any DB transaction; the caller applies the result in a short tx of its own.
  *
- * <p>Timeouts and 5xx surface as {@link ApiException#serviceUnavailable} with code
- * {@code PAYMENT_PROVIDER_UNAVAILABLE} - plan.md Part 5 says Paystack-down at initialize
- * returns 503 and we don't retry automatically.
+ * <h2>Error classification</h2>
+ * <ul>
+ *   <li>A Paystack 4xx is the customer's data being rejected (bad email, blocked card,
+ *       invalid amount band). We surface it as HTTP 422 {@code PAYMENT_REJECTED} so the
+ *       customer can fix it, log Paystack's {@code message/code/type} fields (never the
+ *       request body, which carries the email), and never trip the gateway's circuit
+ *       breaker on customer typos.</li>
+ *   <li>A Paystack 5xx, a connection failure, a read/connect timeout or an unknown host
+ *       surface as HTTP 503 {@code PAYMENT_PROVIDER_UNAVAILABLE}. These ARE the signals
+ *       the gateway circuit breaker is meant to react to.</li>
+ * </ul>
  */
 @Slf4j
 @Service
@@ -30,13 +40,15 @@ import java.util.Map;
 public class PaystackClient {
 
     private final RestClient paystackRestClient;
+    private final tools.jackson.databind.ObjectMapper objectMapper;
 
     public InitializeResponse initialize(InitializeRequest request) {
         ApiEnvelope env = call(() -> paystackRestClient.post()
                 .uri("/transaction/initialize")
                 .body(request)
                 .retrieve()
-                .onStatus(HttpStatusCode::isError, this::throwUnavailable)
+                .onStatus(HttpStatusCode::is4xxClientError, this::throwRejected)
+                .onStatus(HttpStatusCode::is5xxServerError, this::throwUnavailable)
                 .body(ApiEnvelope.class), "initialize");
         return env.data();
     }
@@ -45,7 +57,8 @@ public class PaystackClient {
         VerifyEnvelope env = call(() -> paystackRestClient.get()
                 .uri("/transaction/verify/{reference}", reference)
                 .retrieve()
-                .onStatus(HttpStatusCode::isError, this::throwUnavailable)
+                .onStatus(HttpStatusCode::is4xxClientError, this::throwRejected)
+                .onStatus(HttpStatusCode::is5xxServerError, this::throwUnavailable)
                 .body(VerifyEnvelope.class), "verify/" + reference);
         return env.data();
     }
@@ -62,20 +75,47 @@ public class PaystackClient {
         } catch (ApiException ex) {
             throw ex;
         } catch (ResourceAccessException ex) {
+            // Connect/read timeout, UnknownHostException, socket reset.
             log.warn("Paystack unreachable on {}: {}", label, ex.getMessage());
             throw ApiException.serviceUnavailable("PAYMENT_PROVIDER_UNAVAILABLE",
                     "Payments are temporarily unavailable. Please try again shortly.");
         } catch (Exception ex) {
+            // Deserialization or other unexpected errors - treat as transient so the gateway
+            // doesn't 4xx the customer; the scheduler will retry.
             log.warn("Paystack {} failed: {}", label, ex.getMessage());
             throw ApiException.serviceUnavailable("PAYMENT_PROVIDER_UNAVAILABLE",
                     "Payments are temporarily unavailable. Please try again shortly.");
         }
     }
 
-    private void throwUnavailable(HttpRequest req, ClientHttpResponse res) throws java.io.IOException {
-        log.warn("Paystack returned {} {}", res.getStatusCode().value(), res.getStatusText());
+    /** 4xx: Paystack rejected the customer's request. Surface as 422 to the customer. */
+    private void throwRejected(HttpRequest req, ClientHttpResponse res) throws IOException {
+        PaystackError err = readError(res);
+        // Deliberate: no request body, no email, no headers. Only Paystack's own classifiers.
+        log.warn("Paystack {} rejected request: status={} code={} type={} paystackMessage={}",
+                req.getMethod(), res.getStatusCode().value(),
+                err.code(), err.type(), err.message());
+        throw ApiException.unprocessable("PAYMENT_REJECTED",
+                "Payment could not be started. Please check your details and try again.");
+    }
+
+    /** 5xx: Paystack itself is unhealthy. Surface as 503 so the breaker reacts. */
+    private void throwUnavailable(HttpRequest req, ClientHttpResponse res) throws IOException {
+        log.warn("Paystack {} returned {} {}", req.getMethod(),
+                res.getStatusCode().value(), res.getStatusText());
         throw ApiException.serviceUnavailable("PAYMENT_PROVIDER_UNAVAILABLE",
                 "Payments are temporarily unavailable. Please try again shortly.");
+    }
+
+    private PaystackError readError(ClientHttpResponse res) {
+        try {
+            byte[] bytes = res.getBody().readAllBytes();
+            if (bytes.length == 0) return PaystackError.empty();
+            return objectMapper.readValue(new String(bytes, StandardCharsets.UTF_8), PaystackError.class);
+        } catch (Exception ex) {
+            // Body wasn't JSON or wasn't readable. Keep the HTTP status; drop the body.
+            return PaystackError.empty();
+        }
     }
 
     // --- request/response shapes (only the fields we actually read) ---
@@ -97,4 +137,10 @@ public class PaystackClient {
     public record VerifyResponse(long id, String status, String reference, long amount,
                                  String currency, Long fees, String gateway_response,
                                  String paid_at) {}
+
+    /** Paystack's standard 4xx error body shape. */
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    public record PaystackError(String status, String message, String type, String code) {
+        static PaystackError empty() { return new PaystackError(null, null, null, null); }
+    }
 }

@@ -13,8 +13,14 @@ payment_attempts table: id, order_id, reference (unique, MM-<orderId>-<attemptNo
 Call Paystack initialize with the amount, the customer's email (from the JWT), the reference, channels ["card","bank","bank_transfer","ussd"] and metadata.orderId. Return authorization_url/access_code.
 POST /api/v1/payments/webhooks/paystack: public at the gateway; verify x-paystack-signature (HMAC-SHA512 of the raw body with the secret key) and reject anything wrong with 401; dedupe; then re-verify with Paystack (GET /transaction/verify/{reference}): status success, amount equals the attempt's amount, currency NGN. Record the actual fee. Write payment-succeeded (or payment-failed) to the outbox. Respond 200 quickly.
 GET /api/v1/payments/attempts/{reference}/status: the customer's fallback after returning from checkout. It verifies with Paystack on the spot, using the same code path as the webhook.
-A scheduled job re-verifies PENDING attempts older than 3 minutes.
-If two attempts for one order both succeed, refund the second automatically (Meal Move pays the fee).
+
+Paystack status handling. Treat only `success`, `failed` and `reversed` as terminal; `abandoned`, `ongoing`, `pending`, `processing` and `queued` are non-terminal while the checkout window is still open. A Paystack 4xx becomes a 422 PAYMENT_REJECTED to the caller (never a 503, so one bad request can't trip the gateway circuit breaker); only 5xx and I/O failures become 503 PAYMENT_PROVIDER_UNAVAILABLE. Log Paystack's code/type/message, never the email or request body.
+
+Two-phase scheduled re-verify. Phase A runs about 2 minutes after initialize, inside the order's 20-minute window: it only applies `success` (lost-webhook catch-up). Non-success leaves the attempt PENDING so a slow customer isn't knocked into FAILED. Phase B (one-shot) runs once after the window closed + a short grace: PENDING becomes SUCCESS, FAILED or ABANDONED in that tick, with no `payment-failed` event (order-service has already cancelled). Phase B (recovery) back-off re-verifies ABANDONED and FAILED-ABANDONED attempts at 10m, 1h, 6h and 24h after `finalized_at`, then stops; this is how a late `charge.success` from Paystack still wins.
+
+Late success always wins. Amount and currency are re-checked on every success path. A mismatched success flips the attempt to FAILED with failure_code=VERIFICATION_MISMATCH and needs_refund=true, and never becomes SUCCESS later. A terminal success on a FAILED/ABANDONED attempt reopens it to SUCCESS and triggers the late-refund path downstream.
+
+Double-charge. One SUCCESS per order is enforced by a partial unique index. The webhook pre-checks for a sibling SUCCESS and, if present, records PAID_NEEDS_REFUND up front (same tx, no index violation). On a race the flush still fails and a REQUIRES_NEW helper records PAID_NEEDS_REFUND outside the aborted tx; needs_refund=true in either case.
 Part 1 uses no split yet. Verify: a full test-mode payment moves the order to PLACED, a webhook with a bad signature gets 401, a duplicate webhook does nothing, and a missed webhook is picked up by the scheduled job.
 
 Part 2: restaurant payout accounts and the split (P1, P2, P4)

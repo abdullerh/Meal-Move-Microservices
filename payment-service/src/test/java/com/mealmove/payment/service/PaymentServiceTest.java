@@ -32,7 +32,8 @@ class PaymentServiceTest {
     @Mock PaystackClient paystack;
 
     private final PaymentProperties properties = new PaymentProperties(
-            Duration.ofMinutes(2), Duration.ofMinutes(5), Duration.ofMinutes(3), 60_000L);
+            Duration.ofMinutes(2), Duration.ofMinutes(5), Duration.ofMinutes(2),
+            Duration.ofMinutes(2), Duration.ofHours(48), Duration.ofSeconds(60), 60_000L);
     private final Clock clock = Clock.fixed(Instant.parse("2026-12-23T10:00:00Z"), ZoneOffset.UTC);
 
     private PaymentService service;

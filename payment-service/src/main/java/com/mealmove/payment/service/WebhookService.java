@@ -2,6 +2,7 @@ package com.mealmove.payment.service;
 
 import com.mealmove.payment.config.PaystackProperties;
 import com.mealmove.payment.dto.PaymentStatusResponse;
+import com.mealmove.payment.event.PaymentFailedEvent;
 import com.mealmove.payment.event.PaymentSucceededEvent;
 import com.mealmove.payment.exception.ApiException;
 import com.mealmove.payment.model.AttemptStatus;
@@ -16,7 +17,10 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.annotation.Lazy;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.interceptor.TransactionAspectSupport;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
@@ -31,18 +35,36 @@ import java.time.Instant;
 import java.util.UUID;
 
 /**
- * Verifies and processes a Paystack event, from either the webhook or the status endpoint.
- * Both paths run the SAME code, so a dropped webhook and the customer's post-checkout refresh
- * produce identical state transitions.
+ * Verifies and processes a Paystack event, from either the webhook, the status endpoint,
+ * or the two scheduler phases. All four use {@link #applyInternal} so the state machine
+ * is one place, not four.
  *
  * <h2>Trust model</h2>
  * The webhook body is NEVER trusted for terminal state. After the signature check and the
  * dedupe check we always call Paystack's {@code GET /transaction/verify/{reference}} and
- * require {@code status == success}, matching amount in kobo, and {@code currency == NGN}.
- * Any mismatch moves the attempt to {@code FAILED} with
- * {@code failure_code = VERIFICATION_MISMATCH} and does NOT publish {@code payment-failed}.
- * If Paystack reported success but with the wrong amount or currency, we also set
- * {@code needs_refund = TRUE} so Part 3 can auto-refund the customer.
+ * require {@code status == success}, the matching amount in kobo, and {@code currency == NGN}.
+ * The amount/currency check fires on EVERY success-applying path (fresh, late and replay),
+ * so {@code VERIFICATION_MISMATCH} can never become SUCCESS.
+ *
+ * <h2>Late success</h2>
+ * A charge.success arriving on an attempt already marked FAILED or ABANDONED (premature
+ * verdict by the scheduler, lost webhook) is never a no-op: the attempt is recovered to
+ * SUCCESS and {@code payment-succeeded} is published. Order-service's existing
+ * {@code markPaid → requestLatePaymentRefund} branch handles orders that have since been
+ * cancelled; payment-service itself does not fetch the order on this path.
+ *
+ * <h2>Duplicate SUCCESS</h2>
+ * The partial unique index {@code ux_payment_attempts_one_success_per_order} is enforced
+ * by two mechanisms, both used together:
+ * <ol>
+ *   <li><b>Pre-check inside the apply tx.</b> If another SUCCESS for this order already
+ *       exists, the attempt is recorded as {@code PAID_NEEDS_REFUND + needs_refund=true}
+ *       in the same tx; the index never fires. No second {@code payment-succeeded}.</li>
+ *   <li><b>Race fallback.</b> If a concurrent writer inserts the winning SUCCESS between
+ *       our pre-check and our flush, the index fires. The main tx is poisoned (Postgres
+ *       won't accept more writes), so the apply row is re-recorded in a REQUIRES_NEW
+ *       transaction and the main tx is marked rollback-only. The fallback is idempotent.</li>
+ * </ol>
  *
  * <h2>Transactions</h2>
  * All Paystack HTTP happens outside any DB transaction; only the short "apply the verified
@@ -64,21 +86,31 @@ public class WebhookService {
     private final Clock clock;
     @Autowired @Lazy private WebhookService self;
 
+    /** Context the apply step runs under; controls which transitions are legal. */
+    public enum ApplyMode {
+        /**
+         * Paystack webhook (or the on-demand status endpoint). Applies success, publishes
+         * payment-failed on real failures, leaves non-terminal responses as PENDING.
+         */
+        WEBHOOK,
+        /**
+         * Scheduler Phase A, while the order's payment window is still open. Applies ONLY
+         * success - any non-success response leaves the attempt PENDING. No events on
+         * failure/abandoned responses here; webhook or Phase B will finalise.
+         */
+        EARLY_REVERIFY,
+        /**
+         * Scheduler Phase B, after the window closed + grace. One final verify: success
+         * is applied (late recovery), everything else becomes ABANDONED with no
+         * payment-failed event (order-service has already cancelled the order).
+         */
+        FINAL_REVERIFY
+    }
+
     /**
-     * Entry point for the Paystack webhook. Order:
-     * <ol>
-     *   <li>Verify HMAC signature (401 on mismatch).</li>
-     *   <li>Parse body, extract {@code event} + {@code data}.</li>
-     *   <li>For non-{@code charge.success} events: record the dedupe key only (nothing to apply).</li>
-     *   <li>For {@code charge.success}: call Paystack verify OUTSIDE any transaction. If that
-     *       fails, let the exception bubble up so the controller returns non-2xx and Paystack
-     *       retries - we do NOT insert a dedupe row until we have a verified result.</li>
-     *   <li>Apply the verified result inside a single transaction that also inserts the
-     *       dedupe row atomically. A replay sees the dedupe row and exits before touching
-     *       state; a crash between verify and apply rolls back both.</li>
-     * </ol>
-     * The raw body bytes are what Paystack signed, so the controller must pass them in
-     * untouched.
+     * Entry point for the Paystack webhook. Signature → parse → verify Paystack → apply in
+     * a short tx that also inserts the dedupe row atomically. If verify throws, no dedupe
+     * row is written and Paystack retries.
      */
     public void handleWebhook(byte[] rawBody, String signature) {
         requireValidSignature(rawBody, signature);
@@ -105,14 +137,11 @@ public class WebhookService {
             return;
         }
 
-        // Verify OUTSIDE any transaction; the webhook's apply step inserts the dedupe row
-        // and applies the result atomically. If verify throws, no dedupe row is written and
-        // Paystack retries.
         PaystackClient.VerifyResponse verify = paystack.verify(reference);
         self.applyVerifiedWebhook(reference, dedupeKey, verify);
     }
 
-    /** The status endpoint's handler: same verify path, but no dedupe row (no Paystack event). */
+    /** The status endpoint's handler: EARLY_REVERIFY semantics (success-only). */
     public PaymentStatusResponse verifyOnDemand(String reference, UUID callerId) {
         PaymentAttempt attempt = attempts.findByReference(reference)
                 .filter(a -> a.getCustomerId().equals(callerId))
@@ -122,7 +151,7 @@ public class WebhookService {
             return toStatus(attempt);
         }
         PaystackClient.VerifyResponse verify = paystack.verify(reference);
-        self.applyVerificationResult(reference, verify);
+        self.applyVerificationResult(reference, verify, ApplyMode.EARLY_REVERIFY);
         PaymentAttempt refreshed = attempts.findByReference(reference).orElse(attempt);
         return toStatus(refreshed);
     }
@@ -140,89 +169,217 @@ public class WebhookService {
             log.info("Duplicate Paystack webhook {} (raced) - skipping", dedupeKey);
             return;
         }
-        applyInternal(reference, verify);
+        applyInternal(reference, verify, ApplyMode.WEBHOOK);
     }
 
-    /** Status-endpoint and scheduler path: no dedupe row (no Paystack event to dedupe). */
+    /** Scheduler + status-endpoint path: no dedupe row (no Paystack event to dedupe). */
     @Transactional
-    public void applyVerificationResult(String reference, PaystackClient.VerifyResponse verify) {
-        applyInternal(reference, verify);
+    public void applyVerificationResult(String reference, PaystackClient.VerifyResponse verify, ApplyMode mode) {
+        applyInternal(reference, verify, mode);
     }
 
-    private void applyInternal(String reference, PaystackClient.VerifyResponse verify) {
+    private void applyInternal(String reference, PaystackClient.VerifyResponse verify, ApplyMode mode) {
         PaymentAttempt attempt = attempts.findByReference(reference).orElse(null);
         if (attempt == null) {
             log.warn("Verification for unknown reference {} - ignoring", reference);
             return;
         }
-        if (attempt.getStatus() != AttemptStatus.PENDING) {
-            log.info("Attempt {} is already {}; verification is a no-op", reference, attempt.getStatus());
+
+        Instant now = clock.instant();
+        attempt.setLastVerifiedAt(now);
+
+        // Already-terminal success states are replay-safe no-ops.
+        if (attempt.getStatus() == AttemptStatus.SUCCESS
+                || attempt.getStatus() == AttemptStatus.PAID_NEEDS_REFUND) {
+            attempts.save(attempt);
+            log.info("Attempt {} is already {}; replay no-op", reference, attempt.getStatus());
             return;
         }
 
-        boolean paystackSaysSuccess = "success".equalsIgnoreCase(verify.status());
+        PaystackStatus pstatus = PaystackStatus.of(verify.status());
+
+        if (pstatus == PaystackStatus.SUCCESS) {
+            applySuccessOrMismatch(attempt, verify, now);
+            return;
+        }
+
+        // Non-success response arriving on a FAILED/ABANDONED attempt is a no-op (already final).
+        if (attempt.getStatus() != AttemptStatus.PENDING) {
+            attempts.save(attempt);
+            return;
+        }
+
+        // PENDING attempt + non-success response. Mode controls what we apply.
+        if (mode == ApplyMode.EARLY_REVERIFY) {
+            // Phase A: only apply success. Any non-success response leaves the attempt
+            // PENDING until the webhook or Phase B finalises.
+            attempts.save(attempt);
+            return;
+        }
+        if (mode == ApplyMode.WEBHOOK && pstatus == PaystackStatus.NON_TERMINAL) {
+            // A charge.success webhook triggered re-verify, but Paystack still reports
+            // not-settled (rare - Paystack-side race). Wait for a later verify.
+            attempts.save(attempt);
+            return;
+        }
+
+        // Phase B (FINAL_REVERIFY), or WEBHOOK + definite non-success. Apply a terminal state.
+        if (pstatus == PaystackStatus.NOT_FOUND) {
+            // Reference never made it to Paystack: no money moved. ABANDONED, no event.
+            attempt.setStatus(AttemptStatus.ABANDONED);
+            attempt.setFailureCode("REFERENCE_NOT_FOUND");
+            attempt.setFailureMessage("Paystack has no record of this reference");
+            attempt.setFinalizedAt(now);
+            attempts.save(attempt);
+            log.info("Attempt {} finalised as ABANDONED (Paystack NOT_FOUND)", reference);
+            return;
+        }
+        if (mode == ApplyMode.FINAL_REVERIFY && pstatus == PaystackStatus.NON_TERMINAL) {
+            // Phase B: window has closed; the customer never finished. ABANDONED, no event.
+            attempt.setStatus(AttemptStatus.ABANDONED);
+            attempt.setFailureCode(safeUpper(verify.status()));
+            attempt.setFailureMessage(verify.gateway_response());
+            attempt.setFinalizedAt(now);
+            attempts.save(attempt);
+            log.info("Attempt {} finalised as ABANDONED (phase-B, paystack={})",
+                    reference, verify.status());
+            return;
+        }
+
+        // pstatus == FAILED (Paystack's "failed" or "reversed").
+        if (mode == ApplyMode.WEBHOOK) {
+            // Customer's card was turned down. Publish payment-failed; order-service records
+            // payment_status=FAILED and lets the customer retry inside the window.
+            attempt.setStatus(AttemptStatus.FAILED);
+            attempt.setFailureCode(safeUpper(verify.status()));
+            attempt.setFailureMessage(verify.gateway_response());
+            attempt.setFinalizedAt(now);
+            attempts.save(attempt);
+            outbox.write("payment-failed", "Order", attempt.getOrderId().toString(),
+                    new PaymentFailedEvent(attempt.getOrderId(),
+                            verify.gateway_response() == null ? verify.status() : verify.gateway_response(),
+                            now));
+            log.info("Payment attempt {} failed at Paystack: status={} message={}",
+                    reference, verify.status(), verify.gateway_response());
+            return;
+        }
+
+        // Phase B + FAILED: window has already closed; order-service has cancelled the order;
+        // no customer-visible retry is possible. Record ABANDONED, no event.
+        attempt.setStatus(AttemptStatus.ABANDONED);
+        attempt.setFailureCode(safeUpper(verify.status()));
+        attempt.setFailureMessage(verify.gateway_response());
+        attempt.setFinalizedAt(now);
+        attempts.save(attempt);
+        log.info("Attempt {} finalised as ABANDONED (phase-B, paystack={})", reference, verify.status());
+    }
+
+    /**
+     * Handles any apply path where Paystack reports success. Amount+currency re-check runs
+     * first; a mismatch locks the attempt into a FAILED/PAID_NEEDS_REFUND state and NEVER
+     * becomes SUCCESS. The pre-check for a sibling SUCCESS runs next so the partial unique
+     * index doesn't need to fire on the normal double-charge path.
+     */
+    private void applySuccessOrMismatch(PaymentAttempt attempt, PaystackClient.VerifyResponse verify, Instant now) {
         boolean amountMatches = verify.amount() == attempt.getAmountKobo();
         boolean currencyMatches = "NGN".equalsIgnoreCase(verify.currency());
 
-        // Record what Paystack actually charged us. On mismatch we still keep the fee for audit.
         if (verify.fees() != null) attempt.setPaystackFeeKobo(verify.fees());
-        attempt.setFinalizedAt(clock.instant());
 
-        if (paystackSaysSuccess && amountMatches && currencyMatches) {
-            attempt.setStatus(AttemptStatus.SUCCESS);
-            try {
-                attempts.save(attempt);
-            } catch (DataIntegrityViolationException dup) {
-                // The partial unique index on (order_id) WHERE status=SUCCESS fired: a prior
-                // attempt for this order already succeeded. This is a double-charge; mark
-                // ourselves accordingly and do NOT publish another payment-succeeded.
-                attempt.setStatus(AttemptStatus.REFUNDED_DOUBLE_CHARGE);
-                attempt.setNeedsRefund(true);
-                attempt.setFailureCode("DOUBLE_CHARGE");
-                attempt.setFailureMessage("Another attempt for this order already succeeded");
-                attempts.save(attempt);
-                log.warn("Double-charge detected on reference {}: scheduling refund in Part 3", reference);
-                return;
-            }
-            BigDecimal naira = BigDecimal.valueOf(attempt.getAmountKobo())
-                    .divide(BigDecimal.valueOf(100), 2, RoundingMode.UNNECESSARY);
-            outbox.write("payment-succeeded", "Order", attempt.getOrderId().toString(),
-                    new PaymentSucceededEvent(attempt.getOrderId(), attempt.getReference(),
-                            naira, clock.instant()));
-            log.info("Payment verified on reference {} (order {})", reference, attempt.getOrderId());
-            return;
-        }
-
-        if (paystackSaysSuccess) {
-            // Paystack says success but amount or currency doesn't match ours - the customer
-            // has paid, but not the right amount. Mark NEEDS_REFUND so Part 3 refunds them
-            // automatically. Do not publish payment-failed.
+        if (!amountMatches || !currencyMatches) {
+            // VERIFICATION_MISMATCH applies on every success path. Paystack took money, we
+            // can't accept it as is. Mark FAILED + needs_refund; no event; Part 3 refunds.
             attempt.setStatus(AttemptStatus.FAILED);
             attempt.setFailureCode("VERIFICATION_MISMATCH");
             attempt.setFailureMessage(String.format(
                     "Paystack verify returned success with amount=%d currency=%s (expected %d NGN)",
                     verify.amount(), verify.currency(), attempt.getAmountKobo()));
             attempt.setNeedsRefund(true);
+            attempt.setFinalizedAt(now);
             attempts.save(attempt);
-            log.warn("Verification mismatch (paystack=success) on reference {}: expected={} kobo NGN, got {} kobo {}. Marked NEEDS_REFUND for Part 3.",
-                    reference, attempt.getAmountKobo(), verify.amount(), verify.currency());
+            log.warn("Verification mismatch on reference {}: expected={} kobo NGN, got={} kobo {}; needs_refund=true",
+                    attempt.getReference(), attempt.getAmountKobo(), verify.amount(), verify.currency());
             return;
         }
 
-        // Paystack says anything other than success (failed/abandoned/...). Mark FAILED and
-        // publish payment-failed so order-service records the attempt (per user instruction,
-        // order-service will update payment_status without cancelling the order).
-        attempt.setStatus(AttemptStatus.FAILED);
-        attempt.setFailureCode(verify.status() == null ? "UNKNOWN" : verify.status().toUpperCase());
-        attempt.setFailureMessage(verify.gateway_response());
+        // Pre-check: is another attempt for this order already SUCCESS?
+        if (attempts.existsOtherSuccessForOrder(attempt.getOrderId(), attempt.getId())) {
+            recordPaidNeedsRefundInSameTx(attempt, now,
+                    "DOUBLE_CHARGE",
+                    "Another attempt for this order already succeeded");
+            log.warn("Double-charge on reference {} (pre-check); recorded PAID_NEEDS_REFUND", attempt.getReference());
+            return;
+        }
+
+        // Normal success path. If the partial unique index fires here, it's a race: handle
+        // via REQUIRES_NEW (user rule: don't catch the violation inside the aborted tx).
+        attempt.setStatus(AttemptStatus.SUCCESS);
+        attempt.setFailureCode(null);
+        attempt.setFailureMessage(null);
+        attempt.setFinalizedAt(now);
+        try {
+            attempts.saveAndFlush(attempt);
+        } catch (DataIntegrityViolationException raced) {
+            // The outer tx is now poisoned; record the attempt in a new tx and mark this
+            // one rollback-only. Paystack won't see a 5xx (the controller got its 200
+            // from applyVerifiedWebhook's dedupe row... wait no - rollback discards the
+            // dedupe row too, so Paystack retries, and the retry's pre-check hits the
+            // committed winning SUCCESS). Both the REQUIRES_NEW and the retry record the
+            // same PAID_NEEDS_REFUND state - idempotent.
+            self.recordPaidNeedsRefundNewTx(attempt.getId(), verify.fees(), now,
+                    "DOUBLE_CHARGE_RACE",
+                    "Lost race to unique success index");
+            markCurrentTxRollbackOnly();
+            log.warn("Double-charge race on reference {}; recorded PAID_NEEDS_REFUND in a new tx",
+                    attempt.getReference());
+            return;
+        }
+        BigDecimal naira = BigDecimal.valueOf(attempt.getAmountKobo())
+                .divide(BigDecimal.valueOf(100), 2, RoundingMode.UNNECESSARY);
+        outbox.write("payment-succeeded", "Order", attempt.getOrderId().toString(),
+                new PaymentSucceededEvent(attempt.getOrderId(), attempt.getReference(),
+                        naira, now));
+        log.info("Payment verified on reference {} (order {})",
+                attempt.getReference(), attempt.getOrderId());
+    }
+
+    /** Mark this attempt as PAID_NEEDS_REFUND inside the current tx (no index risk). */
+    private void recordPaidNeedsRefundInSameTx(PaymentAttempt attempt, Instant now,
+                                               String failureCode, String failureMessage) {
+        attempt.setStatus(AttemptStatus.PAID_NEEDS_REFUND);
+        attempt.setFailureCode(failureCode);
+        attempt.setFailureMessage(failureMessage);
+        attempt.setNeedsRefund(true);
+        attempt.setFinalizedAt(now);
         attempts.save(attempt);
-        outbox.write("payment-failed", "Order", attempt.getOrderId().toString(),
-                new com.mealmove.payment.event.PaymentFailedEvent(
-                        attempt.getOrderId(),
-                        verify.gateway_response() == null ? verify.status() : verify.gateway_response(),
-                        clock.instant()));
-        log.info("Payment attempt {} failed at Paystack: status={} message={}",
-                reference, verify.status(), verify.gateway_response());
+    }
+
+    /** Race fallback: write PAID_NEEDS_REFUND in a fresh tx so the aborted parent can rollback. */
+    @Transactional(propagation = Propagation.REQUIRES_NEW)
+    public void recordPaidNeedsRefundNewTx(UUID attemptId, Long feeKobo, Instant now,
+                                           String failureCode, String failureMessage) {
+        PaymentAttempt attempt = attempts.findById(attemptId).orElseThrow();
+        // Idempotent: a retry path may call this twice.
+        if (attempt.getStatus() == AttemptStatus.PAID_NEEDS_REFUND) return;
+        attempt.setStatus(AttemptStatus.PAID_NEEDS_REFUND);
+        attempt.setFailureCode(failureCode);
+        attempt.setFailureMessage(failureMessage);
+        attempt.setNeedsRefund(true);
+        if (feeKobo != null) attempt.setPaystackFeeKobo(feeKobo);
+        attempt.setFinalizedAt(now);
+        attempt.setLastVerifiedAt(now);
+        attempts.save(attempt);
+    }
+
+    /**
+     * Marks the current transaction rollback-only when invoked from a Spring-managed tx.
+     * Unit tests run without an active transaction; the check keeps them working without
+     * needing a Spring context.
+     */
+    private static void markCurrentTxRollbackOnly() {
+        if (TransactionSynchronizationManager.isActualTransactionActive()) {
+            TransactionAspectSupport.currentTransactionStatus().setRollbackOnly();
+        }
     }
 
     /** Package-private: exposed for unit tests of the dedupe-key fallback. */
@@ -274,6 +431,10 @@ public class WebhookService {
     private static String optString(JsonNode node, String field, String fallback) {
         JsonNode value = node == null ? null : node.get(field);
         return (value == null || value.isNull()) ? fallback : value.asText();
+    }
+
+    private static String safeUpper(String s) {
+        return s == null ? "UNKNOWN" : s.toUpperCase();
     }
 
     private static String hex(byte[] bytes) {
