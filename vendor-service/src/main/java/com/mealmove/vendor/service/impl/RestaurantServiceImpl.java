@@ -174,6 +174,13 @@ public class RestaurantServiceImpl implements RestaurantService {
         return staffRepository.existsById_RestaurantIdAndId_UserId(restaurantId, userId);
     }
 
+    @Override
+    @Transactional(readOnly = true)
+    public java.util.Optional<com.mealmove.vendor.enums.StaffRole> staffRoleOf(UUID restaurantId, UUID userId) {
+        return staffRepository.findById_RestaurantIdAndId_UserId(restaurantId, userId)
+                .map(com.mealmove.vendor.model.RestaurantStaff::getStaffRole);
+    }
+
     private Restaurant loadRestaurant(UUID restaurantId) {
         return restaurantRepository.findById(restaurantId)
                 .orElseThrow(() -> ApiException.notFound("RESTAURANT_NOT_FOUND", "Restaurant not found"));

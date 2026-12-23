@@ -63,6 +63,54 @@ public class PaystackClient {
         return env.data();
     }
 
+    /** Full Nigerian bank list. Paystack returns this frequently; the caller caches it. */
+    public List<Bank> listBanks() {
+        BankListEnvelope env = call(() -> paystackRestClient.get()
+                .uri("/bank?country=nigeria&use_cursor=false&perPage=200")
+                .retrieve()
+                .onStatus(HttpStatusCode::is4xxClientError, this::throwRejected)
+                .onStatus(HttpStatusCode::is5xxServerError, this::throwUnavailable)
+                .body(BankListEnvelope.class), "bank-list");
+        return env.data();
+    }
+
+    /** Resolve account name from a bank code + account number. Paystack-side strict validation. */
+    public ResolveResponse resolveAccount(String bankCode, String accountNumber) {
+        ResolveEnvelope env = call(() -> paystackRestClient.get()
+                .uri(uriBuilder -> uriBuilder.path("/bank/resolve")
+                        .queryParam("account_number", accountNumber)
+                        .queryParam("bank_code", bankCode)
+                        .build())
+                .retrieve()
+                .onStatus(HttpStatusCode::is4xxClientError, this::throwRejected)
+                .onStatus(HttpStatusCode::is5xxServerError, this::throwUnavailable)
+                .body(ResolveEnvelope.class), "bank/resolve");
+        return env.data();
+    }
+
+    /** Create a Paystack subaccount. percentage_charge is 0: the real split goes on initialize. */
+    public SubaccountResponse createSubaccount(SubaccountCreateRequest request) {
+        SubaccountEnvelope env = call(() -> paystackRestClient.post()
+                .uri("/subaccount")
+                .body(request)
+                .retrieve()
+                .onStatus(HttpStatusCode::is4xxClientError, this::throwRejected)
+                .onStatus(HttpStatusCode::is5xxServerError, this::throwUnavailable)
+                .body(SubaccountEnvelope.class), "subaccount-create");
+        return env.data();
+    }
+
+    /** Flip an unused subaccount to inactive. Called outside any transaction on cap-reject etc. */
+    public void deactivateSubaccount(String subaccountCode) {
+        call(() -> paystackRestClient.put()
+                .uri("/subaccount/{code}", subaccountCode)
+                .body(Map.of("active", false))
+                .retrieve()
+                .onStatus(HttpStatusCode::is4xxClientError, this::throwRejected)
+                .onStatus(HttpStatusCode::is5xxServerError, this::throwUnavailable)
+                .body(SubaccountEnvelope.class), "subaccount-deactivate");
+    }
+
     private <T> T call(java.util.function.Supplier<T> op, String label) {
         try {
             T result = op.get();
@@ -143,4 +191,29 @@ public class PaystackClient {
     public record PaystackError(String status, String message, String type, String code) {
         static PaystackError empty() { return new PaystackError(null, null, null, null); }
     }
+
+    // --- bank list / resolve / subaccount ---
+
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    public record BankListEnvelope(boolean status, String message, List<Bank> data) {}
+
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    public record Bank(String name, String code) {}
+
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    public record ResolveEnvelope(boolean status, String message, ResolveResponse data) {}
+
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    public record ResolveResponse(String account_number, String account_name) {}
+
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public record SubaccountCreateRequest(String business_name, String settlement_bank,
+                                           String account_number, int percentage_charge) {}
+
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    public record SubaccountEnvelope(boolean status, String message, SubaccountResponse data) {}
+
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    public record SubaccountResponse(String subaccount_code, String account_number,
+                                      String settlement_bank, Boolean active) {}
 }

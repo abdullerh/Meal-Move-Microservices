@@ -107,4 +107,19 @@ public class RestaurantController {
                 ? ResponseEntity.ok().build()
                 : ResponseEntity.notFound().build();
     }
+
+    /**
+     * Payment-service's ownership check. Returns {@code {"role":"OWNER|MANAGER|STAFF"}} or 404.
+     * Separate from {@code /staff/me} because payout-account changes are OWNER-only and the
+     * caller must see which specific role they hold - not just whether they're on staff.
+     */
+    @GetMapping("/{restaurantId}/staff/me/role")
+    public ResponseEntity<StaffRoleResponse> myStaffRole(@AuthenticationPrincipal Jwt jwt,
+                                                        @PathVariable UUID restaurantId) {
+        return restaurantService.staffRoleOf(restaurantId, UUID.fromString(jwt.getSubject()))
+                .<ResponseEntity<StaffRoleResponse>>map(role -> ResponseEntity.ok(new StaffRoleResponse(role.name())))
+                .orElseGet(() -> ResponseEntity.notFound().build());
+    }
+
+    public record StaffRoleResponse(String role) {}
 }

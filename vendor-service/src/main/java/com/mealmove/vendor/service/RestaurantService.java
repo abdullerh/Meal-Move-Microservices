@@ -35,5 +35,8 @@ public interface RestaurantService {
 
     boolean isStaff(UUID restaurantId, UUID userId);
 
+    /** Returns the caller's staff role at a restaurant, or empty if they're not on staff. */
+    java.util.Optional<com.mealmove.vendor.enums.StaffRole> staffRoleOf(UUID restaurantId, UUID userId);
+
     void removeStaff(UUID restaurantId, UUID actorId, UUID targetUserId);
 }

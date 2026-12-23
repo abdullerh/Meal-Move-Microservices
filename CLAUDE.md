@@ -77,6 +77,7 @@ Service URLs come from env vars with localhost defaults, e.g. `${VENDOR_SERVICE_
 - Kafka for async events; REST for synchronous queries.
 - Each service has a `GlobalExceptionHandler` returning `ApiError`; include a handler for `MethodArgumentTypeMismatchException` (→ 400).
 - **Zones**: All zones deliver 07:00–22:30 by default; admins can still change a single zone's hours.
+- **Payouts**: payout accounts and every Paystack call live in payment-service (`payment_db`). Only payment-service holds the Paystack secret. Ownership is verified by calling vendor-service with the caller's own bearer, outside any transaction. No service credentials. Owner's name for Paystack-name-match comes from the `full_name` JWT claim, never the request body — relies on the invariant that **auth-server has no endpoint to edit `full_name`**; if one is ever added it must stop an owner changing their name to match someone else's bank account before merging.
 
 ## Known open items
 1. order-service: RIDER status updates have no per-order check yet — needs Dispatch's rider-assignment data.
