@@ -20,7 +20,11 @@ public class SecurityConfig {
             "/api/v1/auth/logout",
             "/api/v1/zones/nearest",
             // Paystack sends this with no bearer; payment-service verifies the HMAC itself.
-            "/api/v1/payments/webhooks/paystack"
+            "/api/v1/payments/webhooks/paystack",
+            // "This wasn't me" cancel link opened from an SMS/email. The URL carries a
+            // single-use token that is the credential; a stolen login must not be needed to
+            // cancel a hold the owner started.
+            "/api/v1/payouts/cancel-hold/**"
     };
 
     private static final String[] PUBLIC_GET = {
@@ -42,6 +46,12 @@ public class SecurityConfig {
                 .authorizeHttpRequests(auth -> auth
                         .requestMatchers(HttpMethod.POST, PUBLIC_POST).permitAll()
                         .requestMatchers(HttpMethod.GET, PUBLIC_GET).permitAll()
+                        // Fee settings sit under /api/v1/admin/payouts/** but are read by
+                        // FINANCE (not ADMIN). This narrower rule MUST come before the generic
+                        // /api/v1/admin/** rule below; the service itself locks PATCH down to
+                        // SUPERADMIN via @PreAuthorize.
+                        .requestMatchers("/api/v1/admin/payouts/fees/**")
+                                .hasAnyRole("SUPERADMIN", "FINANCE")
                         .requestMatchers("/api/v1/admin/**").hasAnyRole("ADMIN", "SUPERADMIN")
                         .requestMatchers("/fallback/**").permitAll()
                         .anyRequest().authenticated())

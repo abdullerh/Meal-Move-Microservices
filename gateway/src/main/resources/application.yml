@@ -81,6 +81,20 @@ spring:
                     id: orderServiceCB
                     fallbackUri: forward:/fallback/order-service
 
+            # Admin payouts (review queue + approve/reject + fee settings) live in
+            # payment-service. Same precedence trick as admin-zones so the generic
+            # /api/v1/admin/** auth-service route doesn't swallow this prefix.
+            - id: admin-payouts
+              uri: ${PAYMENT_SERVICE_URL:http://localhost:8084}
+              order: -10
+              predicates:
+                - Path=/api/v1/admin/payouts/**
+              filters:
+                - name: CircuitBreaker
+                  args:
+                    id: paymentServiceCB
+                    fallbackUri: forward:/fallback/payment-service
+
             - id: auth-service
               uri: ${AUTH_SERVICE_URL:http://localhost:8081}
               predicates:
