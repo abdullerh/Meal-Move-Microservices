@@ -441,13 +441,17 @@ public class OrderServiceImpl implements OrderService {
         return true;
     }
 
-    /** Idempotent: only AWAITING_PAYMENT is affected. */
+    /**
+     * Records a failed attempt. The order stays AWAITING_PAYMENT so the customer can retry
+     * until PaymentTimeoutScheduler cancels it at the 20-minute mark; a later successful
+     * attempt is still accepted by {@link #markPaid}. Idempotent: only AWAITING_PAYMENT is
+     * affected.
+     */
     @Transactional
     public void markPaymentFailed(UUID orderId) {
         CustomerOrder order = repository.findById(orderId).orElseThrow(OrderNotFoundException::new);
         if (order.getStatus() != OrderStatus.AWAITING_PAYMENT) return;
         order.setPaymentStatus(PaymentStatus.FAILED);
-        changeStatus(order, OrderStatus.CANCELLED, null, ActorRole.SYSTEM, "payment-failed");
     }
 
     /** Idempotent: REFUND_PENDING or PAID move to REFUNDED; anything else is a no-op. */
