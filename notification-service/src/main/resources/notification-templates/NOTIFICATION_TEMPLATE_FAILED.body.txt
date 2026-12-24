@@ -1,0 +1,1 @@
+A notification using the template {template} failed to render: one or more {placeholder}s were still unfilled after substitution. The affected notification has been tombstoned (status FAILED_TEMPLATE) and no delivery was attempted. See the service log for the exact key names; values are never logged.

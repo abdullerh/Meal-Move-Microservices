@@ -19,6 +19,9 @@ public class Notification {
     /** True when the body contains a one-time code; filtered from in-app and redacted after delivery. */
     @Column(name = "code_carrying", nullable = false) private boolean codeCarrying;
     @Column(nullable = false) private boolean redacted;
+    @Enumerated(EnumType.STRING)
+    @Column(nullable = false, length = 30)
+    private NotificationStatus status;
     @Column(name = "read_at") private Instant readAt;
     @CreationTimestamp @Column(name = "created_at", nullable = false, updatable = false) private Instant createdAt;
 }

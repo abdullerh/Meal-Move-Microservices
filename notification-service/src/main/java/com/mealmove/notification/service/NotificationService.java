@@ -5,8 +5,10 @@ import com.mealmove.notification.model.Channel;
 import com.mealmove.notification.model.DeliveryStatus;
 import com.mealmove.notification.model.Notification;
 import com.mealmove.notification.model.NotificationDelivery;
+import com.mealmove.notification.model.NotificationStatus;
 import com.mealmove.notification.repository.NotificationDeliveryRepository;
 import com.mealmove.notification.repository.NotificationRepository;
+import com.mealmove.notification.repository.UserContactRepository;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
@@ -14,6 +16,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -32,10 +35,14 @@ import java.util.UUID;
 @RequiredArgsConstructor
 public class NotificationService {
 
+    /** Sent when a real template leaves {placeholder}s unfilled - alerts SUPERADMIN in-app. */
+    public static final String TEMPLATE_FAILED_ALERT = "NOTIFICATION_TEMPLATE_FAILED";
+
     private final NotificationRepository notifications;
     private final NotificationDeliveryRepository deliveries;
     private final TemplateRenderer templates;
     private final UserRoleRepository userRoles;
+    private final UserContactRepository userContacts;
 
     /**
      * Creates one notification row and one delivery per requested channel. Destinations
@@ -50,8 +57,15 @@ public class NotificationService {
                        Set<Channel> requestedChannels, Map<Channel, String> destinations) {
         boolean codeCarrying = templates.isCodeCarrying(template);
         Set<Channel> channels = effectiveChannels(requestedChannels, codeCarrying);
-        String subject = templates.renderSubject(template, params);
-        String body = templates.renderBody(template, params);
+
+        Map<String, String> effectiveParams = autoFillFullName(userId, params);
+        String subject = templates.renderSubject(template, effectiveParams);
+        String body = templates.renderBody(template, effectiveParams);
+
+        Set<String> missing = TemplateRenderer.findUnfilledPlaceholders(subject, body);
+        if (!missing.isEmpty()) {
+            return persistFailedTemplate(userId, template, missing);
+        }
 
         UUID notificationId = UUID.randomUUID();
         Notification n = Notification.builder()
@@ -62,6 +76,7 @@ public class NotificationService {
                 .body(body)
                 .codeCarrying(codeCarrying)
                 .redacted(false)
+                .status(NotificationStatus.OK)
                 .build();
         notifications.save(n);
 
@@ -88,6 +103,54 @@ public class NotificationService {
         log.info("Created notification {} for userId={} template={} channels={} codeCarrying={}",
                 notificationId, userId, template, channels, codeCarrying);
         return notificationId;
+    }
+
+    /**
+     * Adds {@code fullName} to the params from the user directory when the sender omitted it
+     * or passed a blank value. Only a non-blank directory value is used - a missing or blank
+     * directory value leaves the key out so the unfilled-placeholder scan can catch it.
+     */
+    private Map<String, String> autoFillFullName(UUID userId, Map<String, String> params) {
+        Map<String, String> effective = params == null ? new LinkedHashMap<>() : new LinkedHashMap<>(params);
+        String given = effective.get("fullName");
+        if (given != null && !given.isBlank()) return effective;
+        if (userId == null) return effective;
+        userContacts.findById(userId).ifPresent(c -> {
+            String fn = c.getFullName();
+            if (fn != null && !fn.isBlank()) effective.put("fullName", fn);
+        });
+        return effective;
+    }
+
+    /**
+     * Saves a tombstone notification with status {@code FAILED_TEMPLATE} and no deliveries,
+     * logs the template name and the missing keys at ERROR (never any values), and alerts
+     * SUPERADMIN in-app. Returns the tombstone id so the caller still gets a UUID. Called
+     * from inside the main tx so the tombstone commits with the listener's processed_events
+     * marker - the Kafka message is not retried, and the partition is not blocked.
+     */
+    private UUID persistFailedTemplate(UUID userId, String template, Set<String> missing) {
+        UUID id = UUID.randomUUID();
+        Notification n = Notification.builder()
+                .id(id)
+                .userId(userId == null ? new UUID(0L, 0L) : userId)
+                .template(template)
+                .subject("[Template failed] " + template)
+                .body("Internal error: template " + template + " had unfilled placeholder(s). See logs.")
+                .codeCarrying(false)
+                .redacted(false)
+                .status(NotificationStatus.FAILED_TEMPLATE)
+                .build();
+        notifications.save(n);
+        log.error("Template render failed - tombstoned notification {} for template={} missingKeys={}",
+                id, template, missing);
+
+        // Avoid infinite recursion: never emit a template-failed alert for the alert itself.
+        if (!TEMPLATE_FAILED_ALERT.equals(template)) {
+            createForAudience(Set.of("SUPERADMIN"), TEMPLATE_FAILED_ALERT,
+                    Map.of("template", template), Set.of(Channel.IN_APP));
+        }
+        return id;
     }
 
     /** Code-carrying templates skip IN_APP entirely so the body never ends up in the user's feed. */

@@ -3,6 +3,7 @@ package com.mealmove.notification.controller;
 import com.mealmove.notification.dto.NotificationResponse;
 import com.mealmove.notification.exception.NotificationNotFoundException;
 import com.mealmove.notification.model.Notification;
+import com.mealmove.notification.model.NotificationStatus;
 import com.mealmove.notification.repository.NotificationRepository;
 import lombok.RequiredArgsConstructor;
 import org.springframework.data.domain.Page;
@@ -35,20 +36,25 @@ public class NotificationController {
     public Page<NotificationResponse> list(@AuthenticationPrincipal Jwt jwt,
                                            @PageableDefault(size = 20) Pageable pageable) {
         UUID callerId = UUID.fromString(jwt.getSubject());
-        return notifications.findByUserIdAndCodeCarryingFalseOrderByCreatedAtDesc(callerId, pageable)
+        return notifications.findByUserIdAndCodeCarryingFalseAndStatusOrderByCreatedAtDesc(
+                        callerId, NotificationStatus.OK, pageable)
                 .map(NotificationResponse::from);
     }
 
     /**
      * Mark one of my notifications read. A row that belongs to someone else returns 404
-     * (not 403) so a stranger can't tell existing-but-not-yours from doesn't-exist.
+     * (not 403) so a stranger can't tell existing-but-not-yours from doesn't-exist. A
+     * FAILED_TEMPLATE tombstone is also hidden from the user: that row is only for admins
+     * and logs, so it never enters the in-app feed nor the mark-read surface.
      */
     @PatchMapping("/{id}/read")
     @Transactional
     public NotificationResponse markRead(@AuthenticationPrincipal Jwt jwt, @PathVariable UUID id) {
         UUID callerId = UUID.fromString(jwt.getSubject());
         Notification n = notifications.findById(id)
-                .filter(row -> row.getUserId().equals(callerId) && !row.isCodeCarrying())
+                .filter(row -> row.getUserId().equals(callerId)
+                        && !row.isCodeCarrying()
+                        && row.getStatus() == NotificationStatus.OK)
                 .orElseThrow(NotificationNotFoundException::new);
         if (n.getReadAt() == null) {
             n.setReadAt(Instant.now());

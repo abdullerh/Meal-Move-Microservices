@@ -11,6 +11,9 @@ import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeSet;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * Loads subject/body text files from {@code classpath:notification-templates/} and
@@ -65,9 +68,32 @@ public class TemplateRenderer {
         String result = raw;
         if (params != null) {
             for (Map.Entry<String, String> e : params.entrySet()) {
-                result = result.replace("{" + e.getKey() + "}", e.getValue() == null ? "" : e.getValue());
+                // Blank values are treated as "not supplied" - skip, so the unfilled-placeholder
+                // scan fires on them. Non-blank values are substituted even if they're just
+                // a single character; the caller owns what counts as meaningful.
+                String v = e.getValue();
+                if (v == null || v.isBlank()) continue;
+                result = result.replace("{" + e.getKey() + "}", v);
             }
         }
         return result;
+    }
+
+    /** Matches an unexpanded {placeholder}: a leading letter or underscore, then word chars. */
+    private static final Pattern PLACEHOLDER = Pattern.compile("\\{([A-Za-z_][A-Za-z0-9_]*)}");
+
+    /**
+     * Returns the sorted set of placeholder KEYS still present in any of the rendered pieces.
+     * The output never contains values from the source - only the key names - so it is safe
+     * to log. An empty set means every placeholder was filled.
+     */
+    public static Set<String> findUnfilledPlaceholders(String... rendered) {
+        Set<String> keys = new TreeSet<>();
+        for (String r : rendered) {
+            if (r == null) continue;
+            Matcher m = PLACEHOLDER.matcher(r);
+            while (m.find()) keys.add(m.group(1));
+        }
+        return keys;
     }
 }
