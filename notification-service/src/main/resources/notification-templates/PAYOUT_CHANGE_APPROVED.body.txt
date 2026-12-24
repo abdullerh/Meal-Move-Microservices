@@ -1,3 +1,0 @@
-Hi {fullName},
-
-Your Meal Move payout change has been approved. Future payouts will go to {bankName} ending {accountLast4}.
