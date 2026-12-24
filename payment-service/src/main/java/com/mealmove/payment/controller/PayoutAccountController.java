@@ -76,6 +76,13 @@ public class PayoutAccountController {
         accountService.requestRemoval(callerId, "Bearer " + jwt.getTokenValue(), id);
     }
 
+    @PostMapping("/{id}/make-primary")
+    @PreAuthorize("hasRole('VENDOR')")
+    public PayoutAccountResponse makePrimary(@AuthenticationPrincipal Jwt jwt,
+                                             @PathVariable("id") UUID id) {
+        return accountService.switchPrimary("Bearer " + jwt.getTokenValue(), id);
+    }
+
     @PostMapping("/{id}/cancel-hold")
     @PreAuthorize("hasRole('VENDOR')")
     public PayoutAccountResponse cancelHoldAsOwner(@AuthenticationPrincipal Jwt jwt,

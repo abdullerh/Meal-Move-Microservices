@@ -119,6 +119,21 @@ public class PayoutAccountService {
                 .toList();
     }
 
+    /**
+     * Instantly flips primary between two ACTIVE accounts of the same restaurant. There is
+     * no 24-hour hold here because the swap only takes effect on new payments, and both
+     * sides are already fully-confirmed ACTIVE accounts. No {@code payout-ready-changed}
+     * event because the restaurant stays ready either way.
+     */
+    public PayoutAccountResponse switchPrimary(String bearer, UUID targetId) {
+        RestaurantPayoutAccount peek = accounts.findById(targetId)
+                .orElseThrow(() -> ApiException.notFound("PAYOUT_ACCOUNT_NOT_FOUND",
+                        "No payout account with that id"));
+        // HTTP ownership check outside the tx, same as submit/requestRemoval.
+        ownershipClient.requireOwner(peek.getRestaurantId(), bearer);
+        return PayoutAccountResponse.from(self.applySwitchPrimaryLocked(targetId));
+    }
+
     /** Opens a REMOVAL confirmation for an ACTIVE account and sends the owner an SMS code. */
     public void requestRemoval(UUID callerUserId, String bearer, UUID accountId) {
         RestaurantPayoutAccount account = accounts.findById(accountId)
@@ -133,6 +148,62 @@ public class PayoutAccountService {
     }
 
     // --- internals ---------------------------------------------------------
+
+    @Transactional
+    public RestaurantPayoutAccount applySwitchPrimaryLocked(UUID targetId) {
+        // Peek inside the tx too, so a 404 raised before the lock looks the same as after.
+        RestaurantPayoutAccount peek = accounts.findById(targetId)
+                .orElseThrow(() -> ApiException.notFound("PAYOUT_ACCOUNT_NOT_FOUND",
+                        "No payout account with that id"));
+        // Standard lock order: restaurant first, then each account FOR UPDATE.
+        locks.ensureRow(peek.getRestaurantId());
+        locks.lock(peek.getRestaurantId());
+
+        RestaurantPayoutAccount target = accounts.findByIdForUpdate(targetId)
+                .orElseThrow(() -> ApiException.notFound("PAYOUT_ACCOUNT_NOT_FOUND",
+                        "No payout account with that id"));
+        // Idempotent no-op: already primary.
+        if (target.isPrimary()) return target;
+        if (target.getStatus() != PayoutAccountStatus.ACTIVE) {
+            throw ApiException.conflict("ACCOUNT_NOT_ACTIVE",
+                    "Only an active account can become primary");
+        }
+        RestaurantPayoutAccount currentPrimary = accounts
+                .findByRestaurantIdAndStatusAndPrimaryTrue(target.getRestaurantId(),
+                        PayoutAccountStatus.ACTIVE)
+                .orElseThrow(() -> ApiException.conflict("NO_ACTIVE_PRIMARY_TO_SWAP",
+                        "No active primary to swap with"));
+        RestaurantPayoutAccount currentForUpdate = accounts.findByIdForUpdate(currentPrimary.getId())
+                .orElseThrow(() -> ApiException.conflict("NO_ACTIVE_PRIMARY_TO_SWAP",
+                        "No active primary to swap with"));
+        // Re-check status AFTER the row lock.
+        if (currentForUpdate.getStatus() != PayoutAccountStatus.ACTIVE
+                || !currentForUpdate.isPrimary()) {
+            throw ApiException.conflict("NO_ACTIVE_PRIMARY_TO_SWAP",
+                    "No active primary to swap with");
+        }
+
+        Instant now = clock.instant();
+        // Order matters: the partial unique index enforces at most one primary per
+        // restaurant. Clear the old primary first, then set the new - never both at once.
+        currentForUpdate.setPrimary(false);
+        currentForUpdate.setUpdatedAt(now);
+        accounts.saveAndFlush(currentForUpdate);
+        target.setPrimary(true);
+        target.setUpdatedAt(now);
+        accounts.saveAndFlush(target);
+
+        // Notify the owner on all channels. fullName is left out: notification-service's
+        // renderer fills it from the user directory.
+        outbox.write("notification-requested", "User", target.getOwnerUserId().toString(),
+                new NotificationRequestedEvent(target.getOwnerUserId(), null,
+                        PayoutLifecycleService.ALL_CHANNELS,
+                        "PAYOUT_ACCOUNT_SWITCHED",
+                        Map.of("bankName", target.getBankName(),
+                                "accountLast4", target.getAccountLast4()),
+                        now));
+        return target;
+    }
 
     @Transactional
     public void preflightLocked(UUID restaurantId, UUID replacesAccountId) {
@@ -228,11 +299,12 @@ public class PayoutAccountService {
                 .createdAt(now)
                 .build());
 
+        // fullName is left out on purpose: notification-service's renderer fills it from the
+        // user directory when a payout-flow sender does not supply one.
         outbox.write("notification-requested", "User", account.getOwnerUserId().toString(),
                 new NotificationRequestedEvent(account.getOwnerUserId(), null, SMS_ONLY,
                         "PAYOUT_CONFIRM_CODE",
-                        Map.of("fullName", "",   // on removal we don't know the name; template tolerates empty
-                                "code", g.code(),
+                        Map.of("code", g.code(),
                                 "bankName", account.getBankName(),
                                 "accountLast4", account.getAccountLast4()),
                         now));

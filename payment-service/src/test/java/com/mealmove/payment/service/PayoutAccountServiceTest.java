@@ -264,6 +264,90 @@ class PayoutAccountServiceTest {
         assertEquals("MM-22222222 SHUAIBU ABDULLAHI", c.getValue().business_name());
     }
 
+    // --- switchPrimary ---------------------------------------------------
+
+    @Test
+    void switch_primary_flips_the_two_ACTIVE_accounts_and_notifies_on_all_channels() {
+        UUID targetId = UUID.randomUUID();
+        UUID currentId = UUID.randomUUID();
+        RestaurantPayoutAccount target = activeAccount(targetId, false, "058", "6789");
+        RestaurantPayoutAccount current = activeAccount(currentId, true, "044", "1234");
+        when(accounts.findById(targetId)).thenReturn(Optional.of(target));
+        when(accounts.findByIdForUpdate(targetId)).thenReturn(Optional.of(target));
+        when(accounts.findByRestaurantIdAndStatusAndPrimaryTrue(RESTAURANT_ID,
+                PayoutAccountStatus.ACTIVE)).thenReturn(Optional.of(current));
+        when(accounts.findByIdForUpdate(currentId)).thenReturn(Optional.of(current));
+
+        PayoutAccountResponse resp = service.switchPrimary(BEARER, targetId);
+
+        assertEquals(targetId, resp.id());
+        assertTrue(resp.primary());
+        assertFalse(current.isPrimary(), "old primary was cleared before new one was set");
+        assertTrue(target.isPrimary());
+
+        ArgumentCaptor<NotificationRequestedEvent> cap = ArgumentCaptor.forClass(NotificationRequestedEvent.class);
+        verify(outbox).write(eq("notification-requested"), eq("User"),
+                eq(target.getOwnerUserId().toString()), cap.capture());
+        NotificationRequestedEvent sent = cap.getValue();
+        assertEquals("PAYOUT_ACCOUNT_SWITCHED", sent.template());
+        assertTrue(sent.channels().containsAll(Set.of("IN_APP", "EMAIL", "SMS")));
+        // No payout-ready-changed: restaurant stays ready either way.
+        verify(outbox, never()).write(eq("payout-ready-changed"), any(), any(), any());
+    }
+
+    @Test
+    void switch_primary_is_idempotent_no_op_when_target_is_already_primary() {
+        UUID targetId = UUID.randomUUID();
+        RestaurantPayoutAccount target = activeAccount(targetId, true, "058", "6789");
+        when(accounts.findById(targetId)).thenReturn(Optional.of(target));
+        when(accounts.findByIdForUpdate(targetId)).thenReturn(Optional.of(target));
+
+        PayoutAccountResponse resp = service.switchPrimary(BEARER, targetId);
+        assertTrue(resp.primary());
+        // No sibling lookup, no notification, no save.
+        verify(accounts, never()).findByRestaurantIdAndStatusAndPrimaryTrue(any(), any());
+        verify(outbox, never()).write(anyString(), anyString(), anyString(), any());
+    }
+
+    @Test
+    void switch_primary_rejects_a_non_ACTIVE_target() {
+        UUID targetId = UUID.randomUUID();
+        RestaurantPayoutAccount pending = activeAccount(targetId, false, "058", "6789");
+        pending.setStatus(PayoutAccountStatus.PENDING_ACTIVATION);
+        when(accounts.findById(targetId)).thenReturn(Optional.of(pending));
+        when(accounts.findByIdForUpdate(targetId)).thenReturn(Optional.of(pending));
+
+        ApiException ex = assertThrows(ApiException.class, () -> service.switchPrimary(BEARER, targetId));
+        assertEquals("ACCOUNT_NOT_ACTIVE", ex.getCode());
+        verify(accounts, never()).findByRestaurantIdAndStatusAndPrimaryTrue(any(), any());
+    }
+
+    @Test
+    void switch_primary_rejects_when_there_is_no_other_ACTIVE_primary() {
+        UUID targetId = UUID.randomUUID();
+        RestaurantPayoutAccount target = activeAccount(targetId, false, "058", "6789");
+        when(accounts.findById(targetId)).thenReturn(Optional.of(target));
+        when(accounts.findByIdForUpdate(targetId)).thenReturn(Optional.of(target));
+        when(accounts.findByRestaurantIdAndStatusAndPrimaryTrue(RESTAURANT_ID,
+                PayoutAccountStatus.ACTIVE)).thenReturn(Optional.empty());
+
+        ApiException ex = assertThrows(ApiException.class, () -> service.switchPrimary(BEARER, targetId));
+        assertEquals("NO_ACTIVE_PRIMARY_TO_SWAP", ex.getCode());
+    }
+
+    private static RestaurantPayoutAccount activeAccount(UUID id, boolean primary, String bank, String last4) {
+        return RestaurantPayoutAccount.builder()
+                .id(id).restaurantId(RESTAURANT_ID).ownerUserId(OWNER_ID)
+                .bankName(bank).bankCode(bank).accountLast4(last4).accountName("Owner Name")
+                .subaccountCode("ACCT_" + id)
+                .status(PayoutAccountStatus.ACTIVE)
+                .primary(primary)
+                .confirmedAt(Instant.parse("2026-12-20T00:00:00Z"))
+                .createdAt(Instant.parse("2026-12-20T00:00:00Z"))
+                .updatedAt(Instant.parse("2026-12-20T00:00:00Z"))
+                .build();
+    }
+
     private static final class FixedRandom extends SecureRandom {
         private final int value;
         FixedRandom(int value) { this.value = value; }
