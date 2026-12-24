@@ -138,6 +138,10 @@ public class GlobalExceptionHandler {
     ResponseEntity<ApiError> restaurantLocationMissing(RestaurantLocationMissingException ex) {
         return error(HttpStatus.CONFLICT, "RESTAURANT_LOCATION_MISSING", ex.getMessage(), null);
     }
+    @ExceptionHandler(RestaurantPayoutNotReadyException.class)
+    ResponseEntity<ApiError> restaurantPayoutNotReady(RestaurantPayoutNotReadyException ex) {
+        return error(HttpStatus.CONFLICT, "RESTAURANT_PAYOUT_NOT_READY", ex.getMessage(), null);
+    }
     @ExceptionHandler(FeeBandNotFoundException.class)
     ResponseEntity<ApiError> feeBandNotFound(FeeBandNotFoundException ex) {
         return error(HttpStatus.NOT_FOUND, "FEE_BAND_NOT_FOUND", ex.getMessage(), null);

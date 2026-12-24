@@ -79,6 +79,7 @@ class OrderServiceImplTest {
     @Mock VendorManagementClient vendorClient;
     @Mock ZoneService zoneService;
     @Mock PricingService pricingService;
+    @Mock com.mealmove.order.service.PayoutReadyService payoutReadyService;
 
     Clock clock;
     OrderServiceImpl service;
@@ -88,10 +89,14 @@ class OrderServiceImplTest {
         clock = Clock.fixed(NOW, ZoneOffset.UTC);
         PaymentProperties payment = new PaymentProperties(Duration.ofMinutes(20));
         service = new OrderServiceImpl(repository, historyRepository, eventPublisher, vendorClient,
-                payment, zoneService, pricingService, clock);
+                payment, zoneService, pricingService, payoutReadyService, clock);
         // Self-reference: in prod it's an @Autowired @Lazy proxy; here we wire the SUT itself so
         // self.tryReplay / self.persistNew / self.applyStatusTransition dispatch to the real methods.
         ReflectionTestUtils.setField(service, "self", service);
+        // Default: restaurants are payout-ready; the gate is tested explicitly. lenient()
+        // because tests that short-circuit earlier (replay, acceptingOrders=false, etc.)
+        // never reach this check.
+        lenient().when(payoutReadyService.isReady(any())).thenReturn(true);
     }
 
     // =========================================================================================
@@ -541,6 +546,21 @@ class OrderServiceImplTest {
             assertThatThrownBy(() -> service.create(CUSTOMER_ID, IDEMPOTENCY_KEY, "{}".getBytes(),
                     requestWithItem(itemId, 1, "1500")))
                     .isInstanceOf(RestaurantLocationMissingException.class);
+        }
+
+        @Test
+        void refuses_order_when_restaurant_has_no_active_primary_payout_account() {
+            // Simulate the "missing row or ready=false" case: isReady returns false.
+            when(payoutReadyService.isReady(RESTAURANT_ID)).thenReturn(false);
+            UUID itemId = UUID.randomUUID();
+            stubHappyCreatePath(restaurantAcceptingOrders(),
+                    plainItem(itemId, "Jollof", "1500"), band("300"), new BigDecimal("50"));
+
+            assertThatThrownBy(() -> service.create(CUSTOMER_ID, IDEMPOTENCY_KEY, "{}".getBytes(),
+                    requestWithItem(itemId, 1, "1500")))
+                    .isInstanceOf(com.mealmove.order.exception.RestaurantPayoutNotReadyException.class);
+            // The order row must NOT have been saved - the gate is before persistence.
+            verify(repository, never()).save(any(CustomerOrder.class));
         }
     }
 

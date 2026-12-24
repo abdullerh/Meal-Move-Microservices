@@ -97,6 +97,7 @@ Service URLs come from env vars with localhost defaults, e.g. `${VENDOR_SERVICE_
 - Notify vendors and staff when an order is rejected, and who rejected it. Use `GET /api/v1/orders/restaurants/{restaurantId}/history` (any staff member) — it includes `changedBy`, `changedByRole`, and `reason`.
 - Give vendors a pause button with 15/30/60-minute options and a visible "Paused until 8:40pm" banner. Backing endpoints: `PATCH /api/v1/restaurants/{id}/pause?minutes=15|30|60` and `PATCH /api/v1/restaurants/{id}/resume`. Gate "take new order" UI on `RestaurantResponse.acceptingOrders`, not `open`.
 - The "This wasn't me" link in payout-hold SMS/email opens a page with a Cancel button that sends the `POST /api/v1/payouts/cancel-hold/{token}`. **Never cancel on page load:** link previews in WhatsApp and email would trigger it and burn the single-use token.
+- Restaurant listings must show "Not taking orders yet" for restaurants that aren't payout-ready. vendor-service should consume `payout-ready-changed` for this before launch.
 
 ## Build order
 infra → auth-server → gateway → vendor-service → order-service → notification-service → **payment-service (next)** → dispatch-service → customer-experience-service

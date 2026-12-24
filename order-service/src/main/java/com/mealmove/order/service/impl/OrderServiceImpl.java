@@ -71,6 +71,7 @@ public class OrderServiceImpl implements OrderService {
     private final PaymentProperties paymentProperties;
     private final ZoneService zoneService;
     private final PricingService pricingService;
+    private final com.mealmove.order.service.PayoutReadyService payoutReadyService;
     private final Clock clock;
     /** Self-reference so persistNew() goes through the proxy and @Transactional actually applies. */
     @Autowired @Lazy private OrderServiceImpl self;
@@ -130,6 +131,14 @@ public class OrderServiceImpl implements OrderService {
         if (restaurant.latitude() == null || restaurant.longitude() == null) {
             throw new RestaurantLocationMissingException(
                     "This restaurant hasn't set its coordinates yet; it can't take orders until it does");
+        }
+        // Payout-ready gate: the restaurant needs an ACTIVE primary payout account. The
+        // readiness mirror is populated by payment-service's payout-ready-changed Kafka
+        // stream; a missing row counts as not ready (payment-service has never told us
+        // anything, usually because the owner hasn't confirmed an account yet).
+        if (!payoutReadyService.isReady(request.restaurantId())) {
+            throw new com.mealmove.order.exception.RestaurantPayoutNotReadyException(
+                    "This restaurant hasn't finished setting up its payout account yet");
         }
 
         Map<UUID, MenuItemSnapshot> menu = menuItems.stream()
