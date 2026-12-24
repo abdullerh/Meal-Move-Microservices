@@ -22,6 +22,7 @@ I'm learning as I build: explain what code does and how it connects to other cla
 8. **Match existing conventions.** Follow this repo's architecture, package layout, naming and style (Lombok builders, records for DTOs, `GlobalExceptionHandler` + `ApiError`, etc.), even if you'd normally write it differently.
 9. **Hypothesis before debugging.** State what you think is broken and why before editing anything.
 10. **Small, sequential steps.** Break big tasks into small verifiable steps and pause for my review before committing or moving to the next stage.
+11. **Smoke-boot after schema or entity changes.** Whenever a Flyway migration or JPA entity changes, start that service once against the local Postgres (`ddl-auto: validate`) and confirm `/actuator/health` is UP before committing. Unit tests with mocks don't catch schema mismatches.
 
 ## The 10 Don'ts — never
 1. **Don't claim "done" without verification.** No "tests should pass now", and no relying on results from earlier in the session.
