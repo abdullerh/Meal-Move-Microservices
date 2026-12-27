@@ -53,11 +53,13 @@ Payout ready: payment-service emits `payout-ready-changed (restaurantId, ready, 
 
 Split on initialize: pass the restaurant's active primary subaccount, bearer: "account", and transaction_charge = delivery fee − delivery discount + service fee + half the estimated Paystack fee + outstanding vendor debts (capped so the vendor's share never goes below zero; any remainder carries over). Estimated Paystack fee = 1.5% + ₦100 (no ₦100 under ₦2,500), capped at ₦2,000, stored as admin-editable settings. After verification, record the actual fee. Meal Move absorbs any difference from the estimate; the vendor always loses exactly half the estimate.
 
+Settlement: Paystack confirmed that subaccount balances settle on the next business day, so a vendor's payment on Monday is available in their bank on Tuesday.
+
 Part 3: refunds and the vendor ledger
 
 Consume order-service's refund-requested. Call Paystack's refund API, store refunds (REFUND_PENDING → REFUNDED/FAILED), retry with backoff, and after 5 failures alert SUPERADMIN + FINANCE. Publish refund-completed.
-Vendor ledger entries: rejection → vendor owes the full Paystack fee; customer cancel in PLACED and late payments → Meal Move pays the fee; forfeited payments → no refund, recorded only.
-Pending Paystack's answer: whose balance a split refund comes from. Put this behind a config flag mealmove.payments.refund-debits = MAIN_ACCOUNT (default) | SUBACCOUNT. With MAIN_ACCOUNT, record the refunded vendor share as vendor debt, recovered through transaction_charge on later orders.
+Vendor ledger entries: rejection → vendor owes the full Paystack fee; customer cancel in PLACED and late payments → Meal Move pays the fee; forfeited payments → no refund, recorded only. Paystack does not return the transaction fee on refund, so whoever bore the fee loses it whether or not the payment is later refunded.
+Refunds are paid from our main Paystack balance, which Paystack confirmed covers the full refund even after the subaccount's share has settled. mealmove.payments.refund-debits defaults to MAIN_ACCOUNT. On a split refund the vendor share goes into the vendor ledger as debt and is recovered through transaction_charge on later orders, subject to the per-order cap in the next paragraph. (The SUBACCOUNT branch is kept only in case Paystack later adds a way to refund straight from the subaccount; nothing in the code expects it.)
 
 Decide a per-order cap on vendor-debt recovery (e.g. at most half the vendor's share) so a vendor never cooks for free. The cap lives in the fee-settings table (same PATCH flow) and is applied in SplitCalculator: any debt above the cap-of-the-current-order carries over to the next order rather than draining the vendor's whole share. Current Part 2 behaviour is "recover as much debt as fits" (capped only by the order total, with everything else as carry_over) because Part 3 hasn't landed; make the behaviour match this rule when the ledger ships.
 
@@ -78,8 +80,15 @@ Paystack down at initialize → 503 PAYMENT_PROVIDER_UNAVAILABLE, no automatic r
 
 New notification templates: REFUND_ISSUED, RIDER_PAYOUT_SENT, RIDER_PAYOUT_FAILED, ADMIN_ALERT, DAILY_RECONCILIATION_REPORT.
 
+Go-live checklist (Paystack dashboard + Integration API, do these before enabling live keys)
+
+- Enable manual settlement on our main account, so the Paystack balance stays available to fund refunds and rider transfers instead of auto-sweeping to the bank.
+- Set the account-wide Session Timeout to 20 minutes via the Integration API (https://paystack.com/docs/v2/api/integration), matching the order window's length. A link created late in the window can still be paid after the order is cancelled; the automatic late-payment refund covers that. Possible later improvement: wait for an in-flight payment to resolve before cancelling the order, so a customer who pays in the last few seconds isn't refunded moments later.
+- Disable the transfer OTP for rider payouts only together with: IP whitelisting of the payment-service host in the Paystack dashboard, a modest balance float so one misdirected transfer can't drain the account, and transfer email alerts to SUPERADMIN + FINANCE. Never any one of those on its own.
+- Complete Paystack compliance (business profile, BVN, settlement bank) so live keys are issued; keep the live `PAYSTACK_SECRET_KEY` out of git and out of logs (same rule as test mode).
+
 Add to CLAUDE.md
 
-Frontend TODO: show a bold "Key terms" box before vendors accept the agreement (next-business-day settlement, 50% of Paystack's fee, rejection fee, forfeited payments). Vendor dashboard: "Earned today: ₦X, paid out tomorrow." Rider withdrawal confirmation screen using the preview. A "refunds can take a few business days" message.
-Known open items: waiting on Paystack's answers (whose balance a split refund comes from; whether the fee is returned on refund; subaccount settlement schedule; checkout link expiry; keeping a balance for transfers, and disabling the transfer OTP for API transfers). Rider earnings wait for Dispatch. Saved cards for one-tap payment come later.
+Frontend TODO: show a bold "Key terms" box before vendors accept the agreement, listing every item the vendor is signing up to: next-business-day settlement; 50% of Paystack's transaction fee; the rejection fee (vendor bears the full Paystack fee when they reject an order); forfeited payments (customer cancels an ACCEPTED order, no refund); and that the vendor share of refunded orders is deducted from future payouts (recovered through transaction_charge on later orders, up to the per-order cap). Vendor dashboard: "Earned today: ₦X, paid out tomorrow." Rider withdrawal confirmation screen using the preview. A "refunds can take a few business days" message.
+Known open items: per-order cap on vendor-debt recovery (land with Part 3). Rider earnings wait for Dispatch. Saved cards for one-tap payment come later.
 Start with the prerequisites, then Part 1. Plan first.
