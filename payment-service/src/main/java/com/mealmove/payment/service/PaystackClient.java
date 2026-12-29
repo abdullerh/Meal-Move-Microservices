@@ -100,6 +100,45 @@ public class PaystackClient {
         return env.data();
     }
 
+    /**
+     * POST /refund. Whole-order or partial, Meal Move pays the customer from the main
+     * balance. The result discriminates "created a new refund" from "Paystack already has
+     * one for this transaction": the latter isn't a failure here - the caller recovers via
+     * {@link #listRefunds(String)}.
+     */
+    public RefundOutcome refund(String transactionReference, long amountKobo) {
+        try {
+            RefundEnvelope env = call(() -> paystackRestClient.post()
+                    .uri("/refund")
+                    .body(new RefundRequest(transactionReference, amountKobo))
+                    .retrieve()
+                    .onStatus(HttpStatusCode::is4xxClientError, this::throwRefundRejected)
+                    .onStatus(HttpStatusCode::is5xxServerError, this::throwUnavailable)
+                    .body(RefundEnvelope.class), "refund/" + transactionReference);
+            return new RefundOutcome.Created(
+                    String.valueOf(env.data().id()),
+                    env.data().status(),
+                    env.data().amount());
+        } catch (AlreadyRefundedSignal e) {
+            // Paystack says "this transaction can't be refunded again". Not a failure - the
+            // executor will list refunds and adopt whichever one exists.
+            return new RefundOutcome.AlreadyRefunded(e.code, e.message);
+        }
+    }
+
+    /** GET /refund?transaction=&lt;ref&gt;. Every refund Paystack holds for this transaction, newest first. */
+    public List<RefundData> listRefunds(String transactionReference) {
+        RefundListEnvelope env = call(() -> paystackRestClient.get()
+                .uri(uriBuilder -> uriBuilder.path("/refund")
+                        .queryParam("transaction", transactionReference)
+                        .build())
+                .retrieve()
+                .onStatus(HttpStatusCode::is4xxClientError, this::throwRejected)
+                .onStatus(HttpStatusCode::is5xxServerError, this::throwUnavailable)
+                .body(RefundListEnvelope.class), "refund-list/" + transactionReference);
+        return env.data() == null ? List.of() : env.data();
+    }
+
     /** Flip an unused subaccount to inactive. Called outside any transaction on cap-reject etc. */
     public void deactivateSubaccount(String subaccountCode) {
         call(() -> paystackRestClient.put()
@@ -122,6 +161,9 @@ public class PaystackClient {
             return result;
         } catch (ApiException ex) {
             throw ex;
+        } catch (AlreadyRefundedSignal ex) {
+            // Carried out of the refund 4xx handler; refund() unwraps it into RefundOutcome.
+            throw ex;
         } catch (ResourceAccessException ex) {
             // Connect/read timeout, UnknownHostException, socket reset.
             log.warn("Paystack unreachable on {}: {}", label, ex.getMessage());
@@ -134,6 +176,41 @@ public class PaystackClient {
             throw ApiException.serviceUnavailable("PAYMENT_PROVIDER_UNAVAILABLE",
                     "Payments are temporarily unavailable. Please try again shortly.");
         }
+    }
+
+    /**
+     * Refund 4xx handler. If the message/code indicates Paystack already holds a refund for
+     * this transaction, raise a non-ApiException marker so {@link #refund} can turn it into
+     * {@link RefundOutcome.AlreadyRefunded}; the executor then adopts the existing refund.
+     * Any other 4xx is a hard reject (bad amount, non-success transaction) - surfaced via
+     * the standard PAYMENT_REJECTED path.
+     */
+    private void throwRefundRejected(HttpRequest req, ClientHttpResponse res) throws IOException {
+        PaystackError err = readError(res);
+        if (isAlreadyRefunded(err)) {
+            log.info("Paystack refund: transaction already refunded (code={} msg={})",
+                    err.code(), err.message());
+            throw new AlreadyRefundedSignal(err.code(), err.message());
+        }
+        log.warn("Paystack refund rejected: status={} code={} type={} paystackMessage={}",
+                res.getStatusCode().value(), err.code(), err.type(), err.message());
+        throw ApiException.unprocessable("PAYSTACK_REFUND_REJECTED",
+                "Paystack refused the refund: " + err.message());
+    }
+
+    /**
+     * Visible for tests. Returns true for Paystack's "already refunded" / "non-refundable"
+     * conditions. We match on message keywords because Paystack's {@code code} field is
+     * often empty for refund errors in practice.
+     */
+    static boolean isAlreadyRefunded(PaystackError err) {
+        if (err == null) return false;
+        String code = err.code() == null ? "" : err.code().toLowerCase();
+        if (code.contains("refund_exists") || code.equals("transaction_not_refundable")) return true;
+        String msg = err.message() == null ? "" : err.message().toLowerCase();
+        return msg.contains("already") && msg.contains("refund")
+                || msg.contains("fully refunded")
+                || msg.contains("cannot be refunded");
     }
 
     /** 4xx: Paystack rejected the customer's request. Surface as 422 to the customer. */
@@ -229,4 +306,34 @@ public class PaystackClient {
     @JsonIgnoreProperties(ignoreUnknown = true)
     public record SubaccountResponse(String subaccount_code, String account_number,
                                       String settlement_bank, Boolean active) {}
+
+    // --- refund ---
+
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public record RefundRequest(String transaction, Long amount) {}
+
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    public record RefundEnvelope(boolean status, String message, RefundData data) {}
+
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    public record RefundListEnvelope(boolean status, String message, List<RefundData> data) {}
+
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    public record RefundData(long id, String status, long amount, String transaction_reference,
+                             String created_at) {}
+
+    /** Discriminated outcome for {@link #refund}. 5xx / timeouts still propagate ApiException. */
+    public sealed interface RefundOutcome {
+        /** Paystack accepted the refund and gave us an id. */
+        record Created(String paystackRefundId, String status, long amountKobo) implements RefundOutcome {}
+        /** Paystack says the transaction is already refunded; caller must list to adopt. */
+        record AlreadyRefunded(String code, String message) implements RefundOutcome {}
+    }
+
+    /** Internal marker for the already-refunded 4xx path. Not thrown out of this class. */
+    private static final class AlreadyRefundedSignal extends RuntimeException {
+        final String code;
+        final String message;
+        AlreadyRefundedSignal(String code, String message) { this.code = code; this.message = message; }
+    }
 }

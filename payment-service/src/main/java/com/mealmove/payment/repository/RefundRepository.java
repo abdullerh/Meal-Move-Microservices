@@ -17,6 +17,8 @@ public interface RefundRepository extends JpaRepository<Refund, UUID> {
 
     Optional<Refund> findByPaymentAttemptId(UUID paymentAttemptId);
 
+    Optional<Refund> findByPaystackRefundId(String paystackRefundId);
+
     /** The backup scan: refunds queued for retry whose next_retry_at is already due. */
     @Query("""
            SELECT r FROM Refund r

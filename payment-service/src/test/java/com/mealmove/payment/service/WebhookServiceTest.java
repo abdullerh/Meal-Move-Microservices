@@ -34,6 +34,7 @@ import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.*;
@@ -47,6 +48,8 @@ class WebhookServiceTest {
     @Mock PaymentAttemptRepository attempts;
     @Mock ProcessedWebhookRepository processedWebhooks;
     @Mock OutboxWriter outbox;
+    @Mock com.mealmove.payment.repository.RefundRepository refunds;
+    @Mock RefundService refundService;
 
     private final ObjectMapper om = JsonMapper.builder().build();
     private final PaystackProperties paystackProperties = new PaystackProperties(
@@ -58,7 +61,7 @@ class WebhookServiceTest {
     @BeforeEach
     void setUp() {
         service = new WebhookService(paystack, attempts, processedWebhooks, outbox,
-                paystackProperties, om, clock);
+                paystackProperties, om, clock, refunds, refundService);
         // Spring's @Lazy self-proxy isn't built by the plain constructor; wire it to
         // this instance so the self.applyVerifiedWebhook / self.recordPaidNeedsRefundNewTx
         // calls fire in tests.
@@ -506,6 +509,149 @@ class WebhookServiceTest {
         verify(outbox).write(eq("payment-succeeded"), eq("Order"), eq(orderId.toString()), ev.capture());
         assertEquals(new java.math.BigDecimal("3650.00"), ev.getValue().amount());
         assertEquals(orderId, ev.getValue().orderId());
+    }
+
+    // =========================================================================
+    // refund webhooks
+    // =========================================================================
+
+    @Test
+    void refund_processed_webhook_marks_the_refund_refunded() {
+        byte[] body = ("{\"event\":\"refund.processed\",\"data\":{\"id\":9001,"
+                + "\"transaction_reference\":\"MM-order-1\",\"status\":\"processed\","
+                + "\"amount\":555000}}").getBytes(StandardCharsets.UTF_8);
+        String sig = sign(body);
+        when(processedWebhooks.existsByDedupeKey("refund.processed:9001")).thenReturn(false);
+        com.mealmove.payment.model.Refund stored = com.mealmove.payment.model.Refund.builder()
+                .id(UUID.randomUUID())
+                .paystackRefundId("9001")
+                .amountKobo(555_000L)
+                .status(com.mealmove.payment.model.RefundStatus.REFUND_PROCESSING)
+                .build();
+        when(refunds.findByPaystackRefundId("9001")).thenReturn(Optional.of(stored));
+
+        service.handleWebhook(body, sig);
+
+        verify(processedWebhooks).save(any());
+        verify(refundService).markRefunded(stored.getId());
+        verify(refundService, never()).markFailed(any(), any(), any());
+    }
+
+    @Test
+    void refund_processed_webhook_with_amount_mismatch_leaves_status_unchanged() {
+        // Paystack's amount doesn't match what we recorded - don't apply. Step g's scan will
+        // raise ADMIN_ALERT; until then an ERROR log carries it to SUPERADMIN + FINANCE.
+        byte[] body = ("{\"event\":\"refund.processed\",\"data\":{\"id\":9010,"
+                + "\"transaction_reference\":\"MM-order-1\",\"status\":\"processed\","
+                + "\"amount\":100000}}").getBytes(StandardCharsets.UTF_8);
+        String sig = sign(body);
+        when(processedWebhooks.existsByDedupeKey("refund.processed:9010")).thenReturn(false);
+        com.mealmove.payment.model.Refund stored = com.mealmove.payment.model.Refund.builder()
+                .id(UUID.randomUUID())
+                .paystackRefundId("9010")
+                .amountKobo(555_000L)
+                .status(com.mealmove.payment.model.RefundStatus.REFUND_PROCESSING)
+                .build();
+        when(refunds.findByPaystackRefundId("9010")).thenReturn(Optional.of(stored));
+
+        service.handleWebhook(body, sig);
+
+        verify(processedWebhooks).save(any());
+        verify(refundService, never()).markRefunded(any());
+        verify(refundService, never()).markFailed(any(), any(), any());
+    }
+
+    @Test
+    void refund_failed_webhook_marks_the_refund_failed_with_paystack_message() {
+        byte[] body = ("{\"event\":\"refund.failed\",\"data\":{\"id\":9002,"
+                + "\"transaction_reference\":\"MM-order-1\",\"status\":\"failed\","
+                + "\"message\":\"bank declined\"}}").getBytes(StandardCharsets.UTF_8);
+        String sig = sign(body);
+        when(processedWebhooks.existsByDedupeKey("refund.failed:9002")).thenReturn(false);
+        com.mealmove.payment.model.Refund stored = com.mealmove.payment.model.Refund.builder()
+                .id(UUID.randomUUID())
+                .paystackRefundId("9002")
+                .amountKobo(555_000L)
+                .status(com.mealmove.payment.model.RefundStatus.REFUND_PROCESSING)
+                .build();
+        when(refunds.findByPaystackRefundId("9002")).thenReturn(Optional.of(stored));
+
+        service.handleWebhook(body, sig);
+
+        verify(refundService).markFailed(stored.getId(), "PAYSTACK_REFUND_FAILED", "bank declined");
+        verify(refundService, never()).markRefunded(any());
+    }
+
+    @Test
+    void refund_webhook_unknown_id_falls_back_to_transaction_reference_and_attaches_id() {
+        // The id lookup misses (we crashed between POST /refund and markProcessing), but the
+        // webhook's transaction_reference points at an attempt whose pending refund row we
+        // can find. Attach the id (PENDING -> PROCESSING, adopted=true) then apply refunded.
+        UUID refundId = UUID.randomUUID();
+        UUID attemptId = UUID.randomUUID();
+        UUID orderId = UUID.randomUUID();
+        byte[] body = ("{\"event\":\"refund.processed\",\"data\":{\"id\":9020,"
+                + "\"transaction_reference\":\"MM-fallback-1\",\"status\":\"processed\","
+                + "\"amount\":555000}}").getBytes(StandardCharsets.UTF_8);
+        String sig = sign(body);
+        when(processedWebhooks.existsByDedupeKey("refund.processed:9020")).thenReturn(false);
+        when(refunds.findByPaystackRefundId("9020")).thenReturn(Optional.empty());
+
+        PaymentAttempt attempt = pending("MM-fallback-1", orderId, 555_000L);
+        attempt.setId(attemptId);
+        when(attempts.findByReference("MM-fallback-1")).thenReturn(Optional.of(attempt));
+
+        com.mealmove.payment.model.Refund pendingRefund = com.mealmove.payment.model.Refund.builder()
+                .id(refundId)
+                .paymentAttemptId(attemptId)
+                .amountKobo(555_000L)
+                .status(com.mealmove.payment.model.RefundStatus.REFUND_PENDING)
+                .build();
+        com.mealmove.payment.model.Refund processingRefund = com.mealmove.payment.model.Refund.builder()
+                .id(refundId)
+                .paymentAttemptId(attemptId)
+                .paystackRefundId("9020")
+                .amountKobo(555_000L)
+                .status(com.mealmove.payment.model.RefundStatus.REFUND_PROCESSING)
+                .build();
+        when(refunds.findByPaymentAttemptId(attemptId)).thenReturn(Optional.of(pendingRefund));
+        when(refundService.markProcessing(refundId, "9020", true)).thenReturn(processingRefund);
+
+        service.handleWebhook(body, sig);
+
+        verify(refundService).markProcessing(refundId, "9020", true);
+        verify(refundService).markRefunded(refundId);
+    }
+
+    @Test
+    void refund_webhook_unknown_id_and_no_matching_refund_logs_and_keeps_dedupe_row() {
+        byte[] body = ("{\"event\":\"refund.processed\",\"data\":{\"id\":9030,"
+                + "\"transaction_reference\":\"MM-nothing-1\",\"status\":\"processed\","
+                + "\"amount\":555000}}").getBytes(StandardCharsets.UTF_8);
+        String sig = sign(body);
+        when(processedWebhooks.existsByDedupeKey("refund.processed:9030")).thenReturn(false);
+        when(refunds.findByPaystackRefundId("9030")).thenReturn(Optional.empty());
+        when(attempts.findByReference("MM-nothing-1")).thenReturn(Optional.empty());
+
+        service.handleWebhook(body, sig);
+
+        verify(processedWebhooks).save(any());
+        verify(refundService, never()).markRefunded(any());
+        verify(refundService, never()).markFailed(any(), any(), any());
+        verify(refundService, never()).markProcessing(any(), any(), anyBoolean());
+    }
+
+    @Test
+    void refund_webhook_is_idempotent_on_the_dedupe_key() {
+        byte[] body = ("{\"event\":\"refund.processed\",\"data\":{\"id\":9004,"
+                + "\"transaction_reference\":\"MM-order-1\"}}").getBytes(StandardCharsets.UTF_8);
+        String sig = sign(body);
+        when(processedWebhooks.existsByDedupeKey("refund.processed:9004")).thenReturn(true);
+
+        service.handleWebhook(body, sig);
+
+        verify(processedWebhooks, never()).save(any());
+        verify(refundService, never()).markRefunded(any());
     }
 
     // =========================================================================

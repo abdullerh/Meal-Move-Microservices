@@ -63,6 +63,12 @@ Refunds are paid from our main Paystack balance, which Paystack confirmed covers
 
 Decide a per-order cap on vendor-debt recovery (e.g. at most half the vendor's share) so a vendor never cooks for free. The cap lives in the fee-settings table (same PATCH flow) and is applied in SplitCalculator: any debt above the cap-of-the-current-order carries over to the next order rather than draining the vendor's whole share. Current Part 2 behaviour is "recover as much debt as fits" (capped only by the order total, with everything else as carry_over) because Part 3 hasn't landed; make the behaviour match this rule when the ledger ships.
 
+Backup scan responsibilities (the step g scheduler, picking up where webhooks failed):
+- Refunds queued for retry (REFUND_PENDING with next_retry_at due) → re-run through RefundExecutor.
+- ON_HOLD refunds older than 24h since last_alerted_at → re-alert SUPERADMIN + FINANCE.
+- Refunds stuck in REFUND_PROCESSING for more than 30 minutes → call Paystack GET /refund/{id} and apply the current status (markRefunded or markFailed) so a missed refund.processed/failed webhook never leaves a refund hanging. Needs an amount-match check on the Paystack response, same as the webhook path.
+- Dangling debt reservations on attempts that are no longer live → release or reverse per step e's rules.
+
 Part 4: riders (P5)
 
 Rider payout accounts follow the same rules as restaurants (up to 2, name match or admin review with the code), using Paystack transfer recipients instead of subaccounts.

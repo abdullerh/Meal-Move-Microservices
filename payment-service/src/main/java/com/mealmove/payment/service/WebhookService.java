@@ -8,9 +8,11 @@ import com.mealmove.payment.exception.ApiException;
 import com.mealmove.payment.model.AttemptStatus;
 import com.mealmove.payment.model.PaymentAttempt;
 import com.mealmove.payment.model.ProcessedWebhook;
+import com.mealmove.payment.model.Refund;
 import com.mealmove.payment.outbox.OutboxWriter;
 import com.mealmove.payment.repository.PaymentAttemptRepository;
 import com.mealmove.payment.repository.ProcessedWebhookRepository;
+import com.mealmove.payment.repository.RefundRepository;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -84,6 +86,8 @@ public class WebhookService {
     private final PaystackProperties paystackProperties;
     private final ObjectMapper objectMapper;
     private final Clock clock;
+    private final RefundRepository refunds;
+    private final RefundService refundService;
     @Autowired @Lazy private WebhookService self;
 
     /** Context the apply step runs under; controls which transitions are legal. */
@@ -122,6 +126,14 @@ public class WebhookService {
             return;
         }
         String dedupeKey = dedupeKey(event, data);
+
+        // Refund events key off data.id, not data.reference. Route them first so the
+        // reference-check below doesn't drop them.
+        if ("refund.processed".equals(event) || "refund.failed".equals(event)) {
+            self.applyRefundWebhook(event, dedupeKey, data);
+            return;
+        }
+
         String reference = optString(data, "reference", null);
         if (reference == null) {
             log.warn("Paystack webhook (event={}) missing data.reference - dropping", event);
@@ -129,16 +141,99 @@ public class WebhookService {
         }
 
         if (!"charge.success".equals(event)) {
-            // Part 1 only processes charge.success. Later parts will consume refund.processed
-            // and transfer events; they add their own dedupe-and-apply code paths. We don't
-            // insert a processed_webhooks row for events we ignore - the webhook is cheap
-            // and later parts need a clean slate on these dedupe keys.
+            // Transfer events land here in Part 4. We don't insert a processed_webhooks row
+            // for events we ignore - the webhook is cheap and later parts need a clean slate.
             log.info("Ignoring Paystack webhook event={} (reference={})", event, reference);
             return;
         }
 
         PaystackClient.VerifyResponse verify = paystack.verify(reference);
         self.applyVerifiedWebhook(reference, dedupeKey, verify);
+    }
+
+    /**
+     * Refund webhook handler. Looks up the refund by {@code paystack_refund_id} (what we
+     * stored when the refund went PROCESSING); trusts the signed event's status to flip the
+     * row to {@code REFUNDED} or {@code FAILED}. Dedupe row goes in the same tx as the
+     * state transition so a crash rolls both back and Paystack's retry comes through again.
+     */
+    @Transactional
+    public void applyRefundWebhook(String event, String dedupeKey, JsonNode data) {
+        if (processedWebhooks.existsByDedupeKey(dedupeKey)) {
+            log.info("Duplicate Paystack refund webhook {} - skipping", dedupeKey);
+            return;
+        }
+        try {
+            processedWebhooks.save(ProcessedWebhook.builder().dedupeKey(dedupeKey).build());
+        } catch (DataIntegrityViolationException raced) {
+            log.info("Duplicate Paystack refund webhook {} (raced) - skipping", dedupeKey);
+            return;
+        }
+        String paystackRefundId = optString(data, "id", null);
+        if (paystackRefundId == null) {
+            log.warn("Refund webhook {} missing data.id - dropping", event);
+            return;
+        }
+        String txnRef = optString(data, "transaction_reference", null);
+        Refund refund = resolveRefundForWebhook(event, paystackRefundId, txnRef);
+        if (refund == null) {
+            log.warn("Refund webhook {} id={} tx_ref={} - no matching refund row",
+                    event, paystackRefundId, txnRef);
+            return;
+        }
+        if (refund.getStatus().isTerminal()) {
+            log.info("Refund {} already {}; refund webhook {} is a replay",
+                    refund.getId(), refund.getStatus(), event);
+            return;
+        }
+        if ("refund.processed".equals(event)) {
+            long webhookAmount = optLong(data, "amount", -1L);
+            if (webhookAmount != refund.getAmountKobo()) {
+                // Don't apply - amounts don't line up. Step g raises ADMIN_ALERT; until then,
+                // log an ERROR so SUPERADMIN + FINANCE see it in the service log.
+                log.error("Refund webhook refund.processed amount {} != refund.amount_kobo {} on refund {} (paystack_refund_id={}) - leaving status unchanged, needs SUPERADMIN+FINANCE alert",
+                        webhookAmount, refund.getAmountKobo(), refund.getId(), paystackRefundId);
+                return;
+            }
+            refundService.markRefunded(refund.getId());
+            log.info("Refund {} marked REFUNDED via Paystack webhook", refund.getId());
+        } else {
+            String msg = optString(data, "message", "refund.failed");
+            refundService.markFailed(refund.getId(), "PAYSTACK_REFUND_FAILED", msg);
+            log.warn("Refund {} marked FAILED via Paystack webhook: {}", refund.getId(), msg);
+        }
+    }
+
+    /**
+     * Find the refund row behind a refund webhook. First looks up by Paystack's refund id
+     * (the fast path once we've stored it). Falls back to {@code data.transaction_reference}
+     * → payment attempt → refund, which catches the case where we posted the refund but
+     * crashed before persisting the id, so Paystack's retry would otherwise look orphaned.
+     * On a successful fallback we attach the id now (PENDING → PROCESSING, adopted=true);
+     * if the row already holds a different id, that's a conflict we don't apply.
+     */
+    private Refund resolveRefundForWebhook(String event, String paystackRefundId, String txnRef) {
+        Refund refund = refunds.findByPaystackRefundId(paystackRefundId).orElse(null);
+        if (refund != null) return refund;
+        if (txnRef == null) return null;
+
+        PaymentAttempt attempt = attempts.findByReference(txnRef).orElse(null);
+        if (attempt == null) return null;
+        refund = refunds.findByPaymentAttemptId(attempt.getId()).orElse(null);
+        if (refund == null) return null;
+
+        if (refund.getPaystackRefundId() != null
+                && !paystackRefundId.equals(refund.getPaystackRefundId())) {
+            log.warn("Refund webhook {} id={} doesn't match stored id={} on refund {} - dropping",
+                    event, paystackRefundId, refund.getPaystackRefundId(), refund.getId());
+            return null;
+        }
+        if (refund.getStatus() == com.mealmove.payment.model.RefundStatus.REFUND_PENDING) {
+            log.info("Refund webhook {}: attaching Paystack id={} to pending refund {} via tx_ref fallback",
+                    event, paystackRefundId, refund.getId());
+            refund = refundService.markProcessing(refund.getId(), paystackRefundId, true);
+        }
+        return refund;
     }
 
     /** The status endpoint's handler: EARLY_REVERIFY semantics (success-only). */
@@ -431,6 +526,11 @@ public class WebhookService {
     private static String optString(JsonNode node, String field, String fallback) {
         JsonNode value = node == null ? null : node.get(field);
         return (value == null || value.isNull()) ? fallback : value.asText();
+    }
+
+    private static long optLong(JsonNode node, String field, long fallback) {
+        JsonNode value = node == null ? null : node.get(field);
+        return (value == null || value.isNull()) ? fallback : value.asLong();
     }
 
     private static String safeUpper(String s) {
