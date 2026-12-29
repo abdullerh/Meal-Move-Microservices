@@ -173,12 +173,16 @@ class RefundRequestedListenerTest {
         verify(refundService).open(ATTEMPT_ID, X, RefundReason.VENDOR_REJECTION);
         // Debt skipped.
         verify(vendorDebtService, never()).recordAwaitingRefund(any(), any(), any(), anyLong(), any());
-        // Admin alert emitted (REFUND_ON_HOLD_ADMIN template, SUPERADMIN+FINANCE audience).
+        // Admin alert emitted on a distinct template whose text matches the situation
+        // (refund IS going to Paystack; only the vendor debt was skipped).
         ArgumentCaptor<NotificationRequestedEvent> notif = ArgumentCaptor.forClass(NotificationRequestedEvent.class);
         verify(outbox).write(eq("notification-requested"), eq("Order"),
                 eq(ORDER_ID.toString()), notif.capture());
         assertThat(notif.getValue().audienceRoles()).containsExactlyInAnyOrder("SUPERADMIN", "FINANCE");
-        assertThat(notif.getValue().template()).isEqualTo("REFUND_ON_HOLD_ADMIN");
+        assertThat(notif.getValue().template()).isEqualTo("VENDOR_DEBT_UNRESOLVED_ADMIN");
+        assertThat(notif.getValue().params())
+                .containsEntry("orderId", ORDER_ID.toString())
+                .containsEntry("attemptRef", "MM-" + ORDER_ID + "-1");
     }
 
     // --- cross-check mismatches land ON_HOLD ---------------------------

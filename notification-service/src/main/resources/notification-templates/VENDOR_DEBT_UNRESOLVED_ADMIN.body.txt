@@ -1,0 +1,3 @@
+Refund for order {orderId} is going ahead, but the restaurant couldn't be identified, so no vendor debt was recorded.
+
+Check the attempt's subaccount ({attemptRef}).

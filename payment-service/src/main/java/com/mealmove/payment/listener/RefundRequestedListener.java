@@ -297,17 +297,16 @@ public class RefundRequestedListener {
 
     private void alertUnresolvedRestaurant(UUID eventId, RefundRequestedPayload p,
                                             PaymentAttempt attempt) {
+        // Distinct from REFUND_ON_HOLD_ADMIN: the refund IS going to Paystack here, we just
+        // couldn't attach a vendor debt. A separate template keeps the admin-facing text
+        // accurate instead of saying "refund not sent to Paystack".
         Map<String, String> params = Map.of(
                 "orderId",    p.orderId().toString(),
-                "amount",     formatNaira(toKoboExact(p.amount())),
-                "reason",     p.reason(),
-                "feeBearer",  p.feeBearer(),
-                "attemptRef", attempt.getReference(),
-                "refundId",   "n/a (no debt recorded; restaurant unresolved)"
+                "attemptRef", attempt.getReference()
         );
         outbox.write("notification-requested", "Order", p.orderId().toString(),
                 new NotificationRequestedEvent(null, ADMIN_AUDIENCE, ADMIN_CHANNELS,
-                        "REFUND_ON_HOLD_ADMIN", params, clock.instant()));
+                        "VENDOR_DEBT_UNRESOLVED_ADMIN", params, clock.instant()));
     }
 
     private static String plainReason(RefundReason r) {
