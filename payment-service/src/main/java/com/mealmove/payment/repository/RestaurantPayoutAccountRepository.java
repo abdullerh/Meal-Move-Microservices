@@ -71,4 +71,11 @@ public interface RestaurantPayoutAccountRepository extends JpaRepository<Restaur
            "WHERE a.status = com.mealmove.payment.model.PayoutAccountStatus.PENDING_OWNER_CONFIRMATION " +
            "AND a.createdAt <= :cutoff")
     List<RestaurantPayoutAccount> findStaleUnconfirmed(@Param("cutoff") Instant cutoff);
+
+    /**
+     * Reverse lookup used by the refund-requested listener: an attempt stores the subaccount
+     * code it split to, which uniquely identifies the restaurant and the current owner.
+     * Returns the newest matching row so a replaced account still resolves cleanly.
+     */
+    Optional<RestaurantPayoutAccount> findFirstBySubaccountCodeOrderByCreatedAtDesc(String subaccountCode);
 }

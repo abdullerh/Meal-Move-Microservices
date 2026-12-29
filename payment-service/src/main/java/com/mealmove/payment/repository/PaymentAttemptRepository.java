@@ -23,6 +23,13 @@ public interface PaymentAttemptRepository extends JpaRepository<PaymentAttempt, 
     int maxAttemptNoForOrder(@Param("orderId") UUID orderId);
 
     /**
+     * The single SUCCESS attempt for an order (the partial unique index guarantees at most one).
+     * Used by the refund-requested listener to find the attempt a refund should attach to.
+     */
+    @Query("SELECT a FROM PaymentAttempt a WHERE a.orderId = :orderId AND a.status = 'SUCCESS'")
+    Optional<PaymentAttempt> findSuccessForOrder(@Param("orderId") UUID orderId);
+
+    /**
      * True when the order has a SUCCESS attempt that is not {@code exceptId}. Used by the
      * webhook's duplicate-SUCCESS pre-check: it lets the apply tx record PAID_NEEDS_REFUND
      * up front instead of catching the partial unique index violation.

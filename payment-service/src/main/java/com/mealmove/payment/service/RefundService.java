@@ -54,6 +54,7 @@ public class RefundService {
     };
 
     private final RefundRepository refunds;
+    private final VendorDebtService vendorDebts;
     private final Clock clock;
 
     /**
@@ -140,7 +141,10 @@ public class RefundService {
         return refunds.save(r);
     }
 
-    /** Terminal success. */
+    /**
+     * Terminal success. Also flips any debt that was created for this refund from
+     * AWAITING_REFUND to OPEN, so recovery can begin on the vendor's next order.
+     */
     @Transactional
     public Refund markRefunded(UUID refundId) {
         Refund r = lockOrThrow(refundId);
@@ -152,10 +156,16 @@ public class RefundService {
         r.setFailureMessage(null);
         r.setUpdatedAt(now);
         r.setFinalizedAt(now);
-        return refunds.save(r);
+        Refund saved = refunds.save(r);
+        vendorDebts.activateOnRefundSucceeded(refundId);
+        return saved;
     }
 
-    /** Terminal failure. Caller is responsible for alerting SUPERADMIN + FINANCE. */
+    /**
+     * Terminal failure. Caller is responsible for alerting SUPERADMIN + FINANCE. Any debt
+     * attached to this refund is CANCELLED in the same transaction - the customer was never
+     * paid, so Meal Move has nothing to recover.
+     */
     @Transactional
     public Refund markFailed(UUID refundId, String failureCode, String failureMessage) {
         Refund r = lockOrThrow(refundId);
@@ -167,7 +177,9 @@ public class RefundService {
         r.setNextRetryAt(null);
         r.setUpdatedAt(now);
         r.setFinalizedAt(now);
-        return refunds.save(r);
+        Refund saved = refunds.save(r);
+        vendorDebts.cancelOnRefundFailed(refundId);
+        return saved;
     }
 
     /**

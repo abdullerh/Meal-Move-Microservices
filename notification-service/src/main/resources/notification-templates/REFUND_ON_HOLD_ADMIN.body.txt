@@ -1,0 +1,10 @@
+A refund request failed the reason-and-fee-bearer cross-check and has NOT been sent to Paystack.
+
+Order:        {orderId}
+Attempt:      {attemptRef}
+Amount:       {amount}
+Reason:       {reason}
+Fee bearer:   {feeBearer}
+Refund id:    {refundId}
+
+Please review the order and either retry the refund or cancel the hold. This alert will repeat every 24 hours until the refund is resolved.

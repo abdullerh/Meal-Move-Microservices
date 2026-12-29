@@ -1,0 +1,11 @@
+Hi {fullName},
+
+We're refunding the customer on order {orderId} because {reasonPlain}. {debtAmount} will be deducted from your future payouts.
+
+Default schedule: 30% / 30% / 30% / 10% over your next four orders. Your first deduction will be {firstDeduction}.
+
+Want it done sooner? On the Deductions page you can choose:
+  - 50% per order ({speedup50} on your next order), or
+  - 100% on the next order ({speedup100} on your next order).
+
+Nothing else is owed on this.
