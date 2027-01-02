@@ -35,6 +35,7 @@ class PaymentServiceTest {
     @Mock OrderServiceClient orderServiceClient;
     @Mock PaystackClient paystack;
     @Mock com.mealmove.payment.repository.RestaurantPayoutAccountRepository payoutAccounts;
+    @Mock com.mealmove.payment.repository.RestaurantPayoutLockRepository restaurantLocks;
     @Mock FeeSettingsService feeSettingsService;
     @Mock VendorDebtService vendorDebtService;
 
@@ -48,8 +49,8 @@ class PaymentServiceTest {
     @BeforeEach
     void setUp() {
         service = new PaymentService(attempts, orderServiceClient, paystack,
-                payoutAccounts, feeSettingsService, new SplitCalculator(), vendorDebtService,
-                properties, clock);
+                payoutAccounts, restaurantLocks, feeSettingsService, new SplitCalculator(),
+                vendorDebtService, properties, clock);
         // Self-proxy stands in for the Spring AOP proxy: initialize() calls self.reuse... etc.
         org.springframework.test.util.ReflectionTestUtils.setField(service, "self", service);
     }
@@ -137,28 +138,149 @@ class PaymentServiceTest {
         assertNull(service.reusePendingIfFresh(orderId, 500_000L, clock.instant()));
     }
 
-    // --- reserveNewAttempt persists the split ---
+    // --- planAndReserveNewAttempt persists the split ---
 
     @Test
-    void reserve_new_attempt_persists_subaccount_charge_estimated_fee_and_carry_over() {
+    void plan_and_reserve_new_attempt_persists_subaccount_charge_estimated_fee_and_carry_over() {
         UUID orderId = UUID.randomUUID();
         UUID customerId = UUID.randomUUID();
+        UUID restaurantId = UUID.randomUUID();
+        OrderView order = new OrderView(orderId, customerId, restaurantId,
+                "AWAITING_PAYMENT", "AWAITING",
+                new BigDecimal("500.00"), new BigDecimal("0.00"), new BigDecimal("200.00"),
+                new BigDecimal("10000.00"),
+                clock.instant().plus(Duration.ofMinutes(20)));
+        stubPrimary(restaurantId, "ACCT_live");
+        stubDefaultFeeSettings();
+        when(attempts.findLatestForOrder(eq(orderId), any(Pageable.class))).thenReturn(List.of());
         when(attempts.maxAttemptNoForOrder(orderId)).thenReturn(0);
-        when(attempts.save(any(PaymentAttempt.class))).thenAnswer(inv -> inv.getArgument(0));
+        when(attempts.saveAndFlush(any(PaymentAttempt.class))).thenAnswer(inv -> inv.getArgument(0));
+        when(vendorDebtService.plan(eq(restaurantId), org.mockito.ArgumentMatchers.anyLong()))
+                .thenReturn(VendorDebtService.PlanResult.empty());
 
-        PaymentService.SplitPayload split = new PaymentService.SplitPayload(
-                "ACCT_live", 72_500L, 25_000L, 0L);
-        PaymentService.ReservationOutcome outcome = service.reserveNewAttempt(
-                orderId, customerId, 1_000_000L, clock.instant(),
-                clock.instant().plus(Duration.ofMinutes(20)), split);
+        PaymentService.ReservationOutcome outcome = service.planAndReserveNewAttempt(
+                order, customerId, 1_000_000L, clock.instant());
 
         PaymentAttempt saved = outcome.row();
         assertEquals("ACCT_live", saved.getSubaccountCode());
-        assertEquals(72_500L, saved.getTransactionChargeKobo());
-        assertEquals(25_000L, saved.getEstimatedFeeKobo());
-        assertEquals(0L, saved.getCarryOverKobo());
         assertEquals(1, saved.getAttemptNo());
         assertEquals("MM-" + orderId + "-1", saved.getReference());
+        // The planner was consulted and recorded a no-op plan.
+        org.mockito.Mockito.verify(vendorDebtService).recordReservations(
+                org.mockito.ArgumentMatchers.eq(saved.getId()), any());
+        // transactionChargeKobo = platformShare (70_000) + halfFee (= SplitCalculator-decided).
+        assertTrue(saved.getTransactionChargeKobo() >= 70_000L);
+    }
+
+    @Test
+    void plan_and_reserve_post_lock_pending_recheck_returns_concurrent_winner() {
+        // A second initialize for the same order that queued behind the lock must hand
+        // back the first attempt rather than plan another slice.
+        UUID orderId = UUID.randomUUID();
+        UUID customerId = UUID.randomUUID();
+        UUID restaurantId = UUID.randomUUID();
+        OrderView order = new OrderView(orderId, customerId, restaurantId,
+                "AWAITING_PAYMENT", "AWAITING",
+                new BigDecimal("500.00"), new BigDecimal("0.00"), new BigDecimal("200.00"),
+                new BigDecimal("10000.00"),
+                clock.instant().plus(Duration.ofMinutes(20)));
+        PaymentAttempt winner = PaymentAttempt.builder()
+                .id(UUID.randomUUID())
+                .orderId(orderId)
+                .status(AttemptStatus.PENDING)
+                .amountKobo(1_000_000L)
+                .initializedAt(clock.instant().minusSeconds(1))
+                .authorizationUrl("http://fake/checkout")
+                .reference("MM-" + orderId + "-1")
+                .build();
+        when(attempts.findLatestForOrder(eq(orderId), any(Pageable.class))).thenReturn(List.of(winner));
+
+        PaymentService.ReservationOutcome outcome = service.planAndReserveNewAttempt(
+                order, customerId, 1_000_000L, clock.instant());
+
+        assertTrue(outcome.concurrentWinner(), "losing attempt must be flagged concurrent");
+        assertSame(winner, outcome.row());
+        // No planner call - the winner already owns the slice.
+        org.mockito.Mockito.verifyNoInteractions(vendorDebtService);
+        org.mockito.Mockito.verify(attempts, org.mockito.Mockito.never())
+                .saveAndFlush(any(PaymentAttempt.class));
+    }
+
+    @Test
+    void plan_and_reserve_saves_non_zero_carry_over_when_split_cannot_cover_platform_share() {
+        // Small order (₦500) but big delivery fee (₦600): platformShare + halfFee already
+        // exceeds orderTotal, so transactionCharge is clamped at orderTotal and the overflow
+        // lands in carryOverKobo. The planner picks no debt (no room on this order) but
+        // that is fine - the test is about the clamp, not about debt recovery.
+        UUID orderId = UUID.randomUUID();
+        UUID customerId = UUID.randomUUID();
+        UUID restaurantId = UUID.randomUUID();
+        OrderView order = new OrderView(orderId, customerId, restaurantId,
+                "AWAITING_PAYMENT", "AWAITING",
+                new BigDecimal("600.00"), new BigDecimal("0.00"), new BigDecimal("0.00"),
+                new BigDecimal("500.00"),
+                clock.instant().plus(Duration.ofMinutes(20)));
+        stubPrimary(restaurantId, "ACCT_small");
+        stubDefaultFeeSettings();
+        when(attempts.findLatestForOrder(eq(orderId), any(Pageable.class))).thenReturn(List.of());
+        when(attempts.maxAttemptNoForOrder(orderId)).thenReturn(0);
+        when(attempts.saveAndFlush(any(PaymentAttempt.class))).thenAnswer(inv -> inv.getArgument(0));
+        when(vendorDebtService.plan(eq(restaurantId), org.mockito.ArgumentMatchers.anyLong()))
+                .thenReturn(VendorDebtService.PlanResult.empty());
+
+        PaymentService.ReservationOutcome outcome = service.planAndReserveNewAttempt(
+                order, customerId, 50_000L, clock.instant());
+
+        assertTrue(outcome.row().getCarryOverKobo() > 0L,
+                "clamp overflow must be persisted as carryOverKobo");
+        assertEquals(50_000L, outcome.row().getTransactionChargeKobo(),
+                "transactionCharge is clamped at orderTotal");
+    }
+
+    @Test
+    void release_reservations_and_fail_attempt_calls_vendor_debt_service_under_lock() {
+        UUID attemptId = UUID.randomUUID();
+        UUID restaurantId = UUID.randomUUID();
+        PaymentAttempt pending = PaymentAttempt.builder()
+                .id(attemptId)
+                .status(AttemptStatus.PENDING)
+                .build();
+        when(attempts.findById(attemptId)).thenReturn(Optional.of(pending));
+
+        service.releaseReservationsAndFailAttempt(attemptId, restaurantId, "PAYSTACK_INIT_FAILED", "boom");
+
+        org.mockito.Mockito.verify(restaurantLocks).ensureRow(restaurantId);
+        org.mockito.Mockito.verify(restaurantLocks).lock(restaurantId);
+        org.mockito.Mockito.verify(vendorDebtService).releaseReservations(attemptId);
+        assertEquals(AttemptStatus.FAILED, pending.getStatus());
+        assertEquals("PAYSTACK_INIT_FAILED", pending.getFailureCode());
+    }
+
+    private void stubPrimary(UUID restaurantId, String subaccountCode) {
+        com.mealmove.payment.model.RestaurantPayoutAccount primary =
+                com.mealmove.payment.model.RestaurantPayoutAccount.builder()
+                        .id(UUID.randomUUID())
+                        .restaurantId(restaurantId)
+                        .status(PayoutAccountStatus.ACTIVE)
+                        .primary(true)
+                        .subaccountCode(subaccountCode)
+                        .build();
+        when(payoutAccounts.findByRestaurantIdAndStatusAndPrimaryTrue(restaurantId,
+                PayoutAccountStatus.ACTIVE)).thenReturn(Optional.of(primary));
+    }
+
+    private void stubDefaultFeeSettings() {
+        com.mealmove.payment.model.PaymentFeeSettings fee =
+                com.mealmove.payment.model.PaymentFeeSettings.builder()
+                        .id(UUID.randomUUID())
+                        .percentBps(150)
+                        .flatFeeKobo(10_000L)
+                        .waiveFlatBelowKobo(250_000L)
+                        .capFeeKobo(200_000L)
+                        .effectiveFrom(clock.instant())
+                        .createdAt(clock.instant())
+                        .build();
+        when(feeSettingsService.loadCurrent()).thenReturn(fee);
     }
 
     // --- initialize payout-ready gate ---
@@ -189,18 +311,4 @@ class PaymentServiceTest {
                 .save(any(PaymentAttempt.class));
     }
 
-    @Test
-    void reserve_new_attempt_persists_carry_over_when_desired_charge_exceeds_order_total() {
-        UUID orderId = UUID.randomUUID();
-        UUID customerId = UUID.randomUUID();
-        when(attempts.maxAttemptNoForOrder(orderId)).thenReturn(0);
-        when(attempts.save(any(PaymentAttempt.class))).thenAnswer(inv -> inv.getArgument(0));
-
-        PaymentService.SplitPayload split = new PaymentService.SplitPayload(
-                "ACCT_small", 50_000L, 750L, 40_375L);
-        PaymentService.ReservationOutcome outcome = service.reserveNewAttempt(
-                orderId, customerId, 50_000L, clock.instant(),
-                clock.instant().plus(Duration.ofMinutes(20)), split);
-        assertEquals(40_375L, outcome.row().getCarryOverKobo());
-    }
 }

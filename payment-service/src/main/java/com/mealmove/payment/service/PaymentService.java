@@ -11,6 +11,7 @@ import com.mealmove.payment.model.PaymentFeeSettings;
 import com.mealmove.payment.model.RestaurantPayoutAccount;
 import com.mealmove.payment.repository.PaymentAttemptRepository;
 import com.mealmove.payment.repository.RestaurantPayoutAccountRepository;
+import com.mealmove.payment.repository.RestaurantPayoutLockRepository;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -43,10 +44,18 @@ import java.util.UUID;
 @RequiredArgsConstructor
 public class PaymentService {
 
+    /**
+     * Minimum kobo the vendor's share must retain on any one order. Paystack may reject a
+     * split whose subaccount share is zero (unconfirmed; to be checked in the step i live
+     * run). 100 kobo keeps the vendor's share above zero.
+     */
+    static final long MIN_VENDOR_SHARE_KOBO = 100L;
+
     private final PaymentAttemptRepository attempts;
     private final OrderServiceClient orderServiceClient;
     private final PaystackClient paystack;
     private final RestaurantPayoutAccountRepository payoutAccounts;
+    private final RestaurantPayoutLockRepository restaurantLocks;
     private final FeeSettingsService feeSettingsService;
     private final SplitCalculator splitCalculator;
     private final VendorDebtService vendorDebtService;
@@ -90,12 +99,22 @@ public class PaymentService {
             return respond(reused);
         }
 
-        // 4. Split lookup OUTSIDE any tx (short reads only, no HTTP). This runs before the
-        // reserve so a restaurant with no ACTIVE primary gets 409 before we burn an attempt_no.
-        SplitPayload split = computeSplit(order, amountKobo);
-
-        ReservationOutcome outcome = self.reserveNewAttempt(
-                orderId, callerId, amountKobo, now, order.paymentExpiresAt(), split);
+        // 4. One tx holding the per-restaurant lock: plan debt reservations, compute split,
+        // insert the attempt, write the RESERVED recovery rows. Doing this together means
+        // two concurrent initializes for the same restaurant can never plan the same slice.
+        // A (order_id, attempt_no) race raises DataIntegrityViolationException on commit;
+        // we catch it here so the reload runs in a FRESH read (Postgres aborts the first tx,
+        // which would make the reload inside the @Transactional method fail).
+        ReservationOutcome outcome;
+        try {
+            outcome = self.planAndReserveNewAttempt(order, callerId, amountKobo, now);
+        } catch (DataIntegrityViolationException dup) {
+            PaymentAttempt winner = attempts.findLatestForOrder(order.id(), PageRequest.of(0, 1))
+                    .stream().findFirst().orElseThrow(() -> dup);
+            log.info("Lost initialize race for order {}; winner reference={} inFlight={}",
+                    order.id(), winner.getReference(), winner.getAuthorizationUrl() == null);
+            outcome = new ReservationOutcome(winner, true);
+        }
         PaymentAttempt attempt = outcome.row();
         if (outcome.concurrentWinner()) {
             if (attempt.getAuthorizationUrl() != null) {
@@ -115,10 +134,15 @@ public class PaymentService {
                     callerEmail, amountKobo, attempt.getReference(), "NGN",
                     List.of("card", "bank", "bank_transfer", "ussd"),
                     Map.of("orderId", orderId.toString()),
-                    split.subaccountCode(), split.transactionChargeKobo(), "account"));
+                    attempt.getSubaccountCode(),
+                    attempt.getTransactionChargeKobo() == null ? 0L : attempt.getTransactionChargeKobo(),
+                    "account"));
         } catch (ApiException ex) {
-            // Paystack is down: mark this attempt FAILED so a retry can allocate a new attempt_no.
-            self.markReservationFailed(attempt.getId(), "PAYSTACK_INIT_FAILED", ex.getMessage());
+            // Paystack is down: release the reservations we made (rewinds reserved_kobo and
+            // installment_index) and mark the attempt FAILED so a retry can allocate a new
+            // attempt_no on the vendor's next try.
+            self.releaseReservationsAndFailAttempt(
+                    attempt.getId(), order.restaurantId(), "PAYSTACK_INIT_FAILED", ex.getMessage());
             throw ex;
         }
 
@@ -128,16 +152,33 @@ public class PaymentService {
     }
 
     /**
-     * Looks up the restaurant's ACTIVE primary payout account, reads the current fee settings
-     * and the vendor's outstanding debt, and asks {@link SplitCalculator} to compute the
-     * numbers that go to Paystack. Called OUTSIDE any DB transaction.
+     * One transaction: hold the per-restaurant lock, plan which debt slices to recover on
+     * this order, compute the split, insert the attempt row, and write the matching
+     * RESERVED recovery rows. The lock is released only at commit, so two concurrent
+     * initializes for the same restaurant see each other's reserved_kobo and cannot plan
+     * the same slice twice.
      *
-     * <p>A restaurant without an ACTIVE primary can't accept payments: throws 409
-     * {@code RESTAURANT_PAYOUT_NOT_READY}. This mirrors the gate order-service enforces on
-     * {@code createOrder} (step d), so by the time a customer gets here the window is very
-     * small - but a payout account can be cancelled or removed in flight.
+     * <p>A restaurant without an ACTIVE primary gets 409 {@code RESTAURANT_PAYOUT_NOT_READY}
+     * here, before we burn an attempt_no. order-service already gates createOrder on the
+     * same signal, so this fires only when a payout account is cancelled mid-flight.
      */
-    private SplitPayload computeSplit(OrderView order, long amountKobo) {
+    @Transactional
+    public ReservationOutcome planAndReserveNewAttempt(OrderView order, UUID customerId,
+                                                        long amountKobo, Instant now) {
+        // Hold the per-restaurant lock FIRST so every read below (primary payout account,
+        // debts, latest attempt) sees the serialised snapshot.
+        restaurantLocks.ensureRow(order.restaurantId());
+        restaurantLocks.lock(order.restaurantId());
+
+        // Post-lock PENDING re-check: a second initialize for the same order that queued
+        // behind the lock must not plan a fresh slice. If the winner's row is still a
+        // reusable PENDING, hand it back as the concurrent winner. Same rule as the
+        // pre-lock reuse check; this guards the window between that read and the lock.
+        PaymentAttempt alive = livePendingAttemptForOrder(order.id(), amountKobo, now);
+        if (alive != null) {
+            return new ReservationOutcome(alive, true);
+        }
+
         RestaurantPayoutAccount primary = payoutAccounts
                 .findByRestaurantIdAndStatusAndPrimaryTrue(order.restaurantId(),
                         PayoutAccountStatus.ACTIVE)
@@ -152,15 +193,61 @@ public class PaymentService {
                     "Order-service returned a negative platform share for order " + order.id());
         }
         PaymentFeeSettings fee = feeSettingsService.loadCurrent();
-        long debt = vendorDebtService.getOutstandingDebtKobo(order.restaurantId());
-        SplitCalculator.SplitResult r = splitCalculator.compute(amountKobo, platformShare, debt, fee);
-        return new SplitPayload(primary.getSubaccountCode(),
-                r.transactionChargeKobo(), r.estimatedFeeKobo(), r.carryOverKobo());
+
+        // Max debt this order can carry while keeping the vendor's share at or above
+        // MIN_VENDOR_SHARE_KOBO. Paystack may reject a split whose subaccount share is
+        // zero (unconfirmed; to be checked in the step i live run), so we keep the
+        // vendor above zero. SplitCalculator still clamps as a safety net via carry_over.
+        long halfFee = splitCalculator.estimatePaystackFee(amountKobo, fee) / 2;
+        long maxDebtThisOrder = Math.max(0L,
+                amountKobo - platformShare - halfFee - MIN_VENDOR_SHARE_KOBO);
+
+        VendorDebtService.PlanResult plan = vendorDebtService.plan(order.restaurantId(), maxDebtThisOrder);
+
+        SplitCalculator.SplitResult r = splitCalculator.compute(
+                amountKobo, platformShare, plan.totalDebtKobo(), fee);
+
+        int nextAttemptNo = attempts.maxAttemptNoForOrder(order.id()) + 1;
+        String reference = "MM-" + order.id() + "-" + nextAttemptNo;
+        PaymentAttempt row = PaymentAttempt.builder()
+                .id(UUID.randomUUID())
+                .orderId(order.id())
+                .customerId(customerId)
+                .attemptNo(nextAttemptNo)
+                .reference(reference)
+                .amountKobo(amountKobo)
+                .currency("NGN")
+                .status(AttemptStatus.PENDING)
+                .initializedAt(now)
+                .orderPaymentExpiresAt(order.paymentExpiresAt())
+                .subaccountCode(primary.getSubaccountCode())
+                .transactionChargeKobo(r.transactionChargeKobo())
+                .estimatedFeeKobo(r.estimatedFeeKobo())
+                .carryOverKobo(r.carryOverKobo())
+                .build();
+        // No in-tx DIVE catch: Postgres aborts the tx on a unique-constraint violation, so
+        // a reload inside this method would fail. The caller catches DIVE and reloads the
+        // winner in a fresh read.
+        PaymentAttempt saved = attempts.saveAndFlush(row);
+        vendorDebtService.recordReservations(saved.getId(), plan);
+        return new ReservationOutcome(saved, false);
     }
 
-    /** What the reserve tx needs to persist on the new payment_attempts row. */
-    public record SplitPayload(String subaccountCode, long transactionChargeKobo,
-                               long estimatedFeeKobo, long carryOverKobo) {}
+    /**
+     * Shared check used by {@link #reusePendingIfFresh} (pre-lock fast path) and by
+     * {@link #planAndReserveNewAttempt} (post-lock barrier). Returns the latest attempt
+     * when it is still a reusable PENDING against the current amount; null otherwise.
+     */
+    private PaymentAttempt livePendingAttemptForOrder(UUID orderId, long currentAmountKobo, Instant now) {
+        List<PaymentAttempt> latest = attempts.findLatestForOrder(orderId, PageRequest.of(0, 1));
+        if (latest.isEmpty()) return null;
+        PaymentAttempt last = latest.get(0);
+        if (last.getStatus() != AttemptStatus.PENDING) return null;
+        if (last.getAmountKobo() != currentAmountKobo) return null;
+        Instant reuseCutoff = last.getInitializedAt().plus(properties.pendingReuseWindow());
+        if (now.isAfter(reuseCutoff)) return null;
+        return last;
+    }
 
     public PaymentStatusResponse readOwnStatus(String reference, UUID callerId) {
         PaymentAttempt attempt = attempts.findByReference(reference)
@@ -192,47 +279,7 @@ public class PaymentService {
         return last;
     }
 
-    /**
-     * Inserts a placeholder PENDING row with {@code (order_id, attempt_no)} and the computed
-     * reference. If a concurrent initialize wins the race on the unique constraint we reload
-     * and return the winner, marked via {@link ReservationOutcome#concurrentWinner()}.
-     */
-    @Transactional
-    public ReservationOutcome reserveNewAttempt(UUID orderId, UUID customerId, long amountKobo,
-                                                Instant now, Instant orderPaymentExpiresAt,
-                                                SplitPayload split) {
-        int nextAttemptNo = attempts.maxAttemptNoForOrder(orderId) + 1;
-        String reference = "MM-" + orderId + "-" + nextAttemptNo;
-        PaymentAttempt row = PaymentAttempt.builder()
-                .id(UUID.randomUUID())
-                .orderId(orderId)
-                .customerId(customerId)
-                .attemptNo(nextAttemptNo)
-                .reference(reference)
-                .amountKobo(amountKobo)
-                .currency("NGN")
-                .status(AttemptStatus.PENDING)
-                .initializedAt(now)
-                .orderPaymentExpiresAt(orderPaymentExpiresAt)
-                .subaccountCode(split.subaccountCode())
-                .transactionChargeKobo(split.transactionChargeKobo())
-                .estimatedFeeKobo(split.estimatedFeeKobo())
-                .carryOverKobo(split.carryOverKobo())
-                .build();
-        try {
-            return new ReservationOutcome(attempts.save(row), false);
-        } catch (DataIntegrityViolationException dup) {
-            List<PaymentAttempt> winner = attempts.findLatestForOrder(orderId, PageRequest.of(0, 1));
-            if (!winner.isEmpty()) {
-                log.info("Lost initialize race for order {}; winner reference={} inFlight={}",
-                        orderId, winner.get(0).getReference(), winner.get(0).getAuthorizationUrl() == null);
-                return new ReservationOutcome(winner.get(0), true);
-            }
-            throw dup;
-        }
-    }
-
-    /** Return value of {@link #reserveNewAttempt}. {@code concurrentWinner} is true when another request already inserted the winning row. */
+    /** Return value of {@link #planAndReserveNewAttempt}. {@code concurrentWinner} is true when another request already inserted the winning row. */
     public record ReservationOutcome(PaymentAttempt row, boolean concurrentWinner) {}
 
     @Transactional(propagation = Propagation.REQUIRES_NEW)
@@ -243,8 +290,20 @@ public class PaymentService {
         return attempts.save(a);
     }
 
+    /**
+     * Paystack initialize failed - release any debt slices we reserved for this attempt,
+     * rewind the matching debt counters, and mark the attempt FAILED so the next
+     * initialize allocates a fresh attempt_no. REQUIRES_NEW keeps the release independent
+     * of any outer tx that was poisoned by the initialize exception. Holds the
+     * per-restaurant lock across the release so it serialises against any in-flight
+     * planner for the same vendor.
+     */
     @Transactional(propagation = Propagation.REQUIRES_NEW)
-    public void markReservationFailed(UUID attemptId, String failureCode, String failureMessage) {
+    public void releaseReservationsAndFailAttempt(UUID attemptId, UUID restaurantId,
+                                                   String failureCode, String failureMessage) {
+        restaurantLocks.ensureRow(restaurantId);
+        restaurantLocks.lock(restaurantId);
+        vendorDebtService.releaseReservations(attemptId);
         attempts.findById(attemptId).ifPresent(a -> {
             a.setStatus(AttemptStatus.FAILED);
             a.setFailureCode(failureCode);

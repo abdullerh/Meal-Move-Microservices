@@ -69,6 +69,10 @@ Backup scan responsibilities (the step g scheduler, picking up where webhooks fa
 - Refunds stuck in REFUND_PROCESSING for more than 30 minutes → call Paystack GET /refund/{id} and apply the current status (markRefunded or markFailed) so a missed refund.processed/failed webhook never leaves a refund hanging. Needs an amount-match check on the Paystack response, same as the webhook path.
 - Dangling debt reservations on attempts that are no longer live → release or reverse per step e's rules.
 
+Step i live checks (test-mode run, once the service is running):
+- Confirm Paystack's behaviour on a zero-share split: if a split with subaccount share = 0 is rejected, MIN_VENDOR_SHARE_KOBO in PaymentService stays at 100; if accepted, the cushion can be dropped and the comment updated.
+- Fire two initializes in parallel for the same order, then two initializes in parallel for two orders at the same restaurant. Check that there's one attempt per order (no attempt_no gaps for the same order) and that reserved_kobo never goes above outstanding_kobo on any vendor debt.
+
 Part 4: riders (P5)
 
 Rider payout accounts follow the same rules as restaurants (up to 2, name match or admin review with the code), using Paystack transfer recipients instead of subaccounts.
