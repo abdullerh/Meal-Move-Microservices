@@ -68,13 +68,13 @@ class RefundRequestedListenerTest {
     private static final String SUBACCOUNT  = "ACCT_test_subaccount";
     // Attempt split numbers (match the live Paystack test run on 2026-12-27):
     //   X = 555_000, T = 64_162, F = 18_325
-    // Vendor-reject debt = X - T       = 490_838
-    // Cancel/late debt  = X - T - F   = 472_513
+    // Vendor-reject debt = X - T + F  = 509_163  (subaccount share + fee, vendor eats both)
+    // Cancel/late debt   = X - T      = 490_838  (subaccount share; Meal Move absorbs the fee)
     private static final long X         = 555_000L;
     private static final long T         = 64_162L;
     private static final long F         = 18_325L;
-    private static final long DEBT_VR   = X - T;
-    private static final long DEBT_CP   = X - T - F;
+    private static final long DEBT_VR   = X - T + F;
+    private static final long DEBT_CP   = X - T;
 
     @BeforeEach
     void setUp() {
@@ -115,11 +115,11 @@ class RefundRequestedListenerTest {
         assertThat(notif.getValue().channels()).containsExactlyInAnyOrder("IN_APP", "EMAIL", "SMS");
         assertThat(notif.getValue().params())
                 .containsEntry("orderId", ORDER_ID.toString())
-                .containsEntry("debtAmount", "NGN 4908.38")
+                .containsEntry("debtAmount", "NGN 5091.63")
                 .containsEntry("reasonPlain", "you rejected this order")
-                .containsEntry("firstDeduction", "NGN 1472.51")
-                .containsEntry("speedup50", "NGN 2454.19")
-                .containsEntry("speedup100", "NGN 4908.38");
+                .containsEntry("firstDeduction", "NGN 1527.49")
+                .containsEntry("speedup50", "NGN 2545.82")
+                .containsEntry("speedup100", "NGN 5091.63");
     }
 
     @Test

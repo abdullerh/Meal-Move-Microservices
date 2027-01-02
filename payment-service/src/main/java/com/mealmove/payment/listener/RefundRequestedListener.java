@@ -211,15 +211,17 @@ public class RefundRequestedListener {
      * Debt a vendor owes Meal Move after a refund. Platform pays the customer in full from
      * the main balance; Paystack does not return the processing fee.
      *
-     * <p>From Paystack's split: on a successful attempt of amount X, transaction_charge T
-     * went to the main account, fee F to Paystack, and (X - T - F) to the vendor's
-     * subaccount. On refund, platform is out (X - T).
+     * <p>From Paystack's split with {@code bearer: "account"}: on a successful attempt of
+     * amount X, the main account received T, the vendor's subaccount received (X - T), and
+     * Meal Move paid the Paystack fee F out of its T share. On refund the customer gets X
+     * back from the main balance, so the vendor-side loss is their subaccount share
+     * (X - T) and the fee F stays a Meal Move cost either way.
      *
      * <ul>
-     *   <li>{@code VENDOR_REJECTION} - vendor is at fault, so they owe the whole loss:
-     *       {@code X - T} (= their subaccount share plus the Paystack fee).</li>
-     *   <li>{@code CUSTOMER_CANCEL_PLACED} / {@code LATE_PAYMENT} - platform eats the fee;
-     *       vendor only owes back their subaccount share: {@code X - T - F}.</li>
+     *   <li>{@code VENDOR_REJECTION} - vendor is at fault, so they also repay the fee:
+     *       {@code X - T + F} (= their subaccount share plus the Paystack fee).</li>
+     *   <li>{@code CUSTOMER_CANCEL_PLACED} / {@code LATE_PAYMENT} - Meal Move absorbs the
+     *       fee; vendor only owes back their subaccount share: {@code X - T}.</li>
      * </ul>
      */
     static long computeDebtKobo(PaymentAttempt attempt, RefundReason reason) {
@@ -230,9 +232,9 @@ public class RefundRequestedListener {
                 : (attempt.getEstimatedFeeKobo() == null ? 0L : attempt.getEstimatedFeeKobo());
         long f = Math.max(fRaw, 0L);
         return switch (reason) {
-            case VENDOR_REJECTION        -> x - t;             // subaccount share + fee
+            case VENDOR_REJECTION        -> x - t + f;         // subaccount share + fee
             case CUSTOMER_CANCEL_PLACED,
-                 LATE_PAYMENT             -> x - t - f;         // subaccount share only
+                 LATE_PAYMENT             -> x - t;             // subaccount share only
             case DOUBLE_CHARGE, MISMATCH -> 0L;
         };
     }
