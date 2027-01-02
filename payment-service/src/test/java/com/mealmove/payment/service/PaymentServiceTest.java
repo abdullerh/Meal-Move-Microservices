@@ -238,22 +238,44 @@ class PaymentServiceTest {
     }
 
     @Test
-    void release_reservations_and_fail_attempt_calls_vendor_debt_service_under_lock() {
+    void release_reservations_and_fail_attempt_locks_attempt_then_restaurant_then_debts() {
         UUID attemptId = UUID.randomUUID();
         UUID restaurantId = UUID.randomUUID();
         PaymentAttempt pending = PaymentAttempt.builder()
                 .id(attemptId)
                 .status(AttemptStatus.PENDING)
                 .build();
-        when(attempts.findById(attemptId)).thenReturn(Optional.of(pending));
+        when(attempts.findByIdForUpdate(attemptId)).thenReturn(Optional.of(pending));
 
         service.releaseReservationsAndFailAttempt(attemptId, restaurantId, "PAYSTACK_INIT_FAILED", "boom");
 
-        org.mockito.Mockito.verify(restaurantLocks).ensureRow(restaurantId);
-        org.mockito.Mockito.verify(restaurantLocks).lock(restaurantId);
-        org.mockito.Mockito.verify(vendorDebtService).releaseReservations(attemptId);
+        // Attempt row first, then the per-restaurant lock, then the debts - the service-wide
+        // lock order refund-or-attempt -> restaurant -> debts.
+        org.mockito.InOrder inOrder = org.mockito.Mockito.inOrder(attempts, restaurantLocks, vendorDebtService);
+        inOrder.verify(attempts).findByIdForUpdate(attemptId);
+        inOrder.verify(restaurantLocks).ensureRow(restaurantId);
+        inOrder.verify(restaurantLocks).lock(restaurantId);
+        inOrder.verify(vendorDebtService).releaseReservations(attemptId);
         assertEquals(AttemptStatus.FAILED, pending.getStatus());
         assertEquals("PAYSTACK_INIT_FAILED", pending.getFailureCode());
+    }
+
+    @Test
+    void release_reservations_and_fail_attempt_is_a_noop_when_attempt_is_already_terminal() {
+        UUID attemptId = UUID.randomUUID();
+        UUID restaurantId = UUID.randomUUID();
+        PaymentAttempt alreadyDone = PaymentAttempt.builder()
+                .id(attemptId)
+                .status(AttemptStatus.SUCCESS)
+                .build();
+        when(attempts.findByIdForUpdate(attemptId)).thenReturn(Optional.of(alreadyDone));
+
+        service.releaseReservationsAndFailAttempt(attemptId, restaurantId, "PAYSTACK_INIT_FAILED", "boom");
+
+        // No lock taken, no release fired; the late webhook's outcome stands.
+        org.mockito.Mockito.verifyNoInteractions(restaurantLocks);
+        org.mockito.Mockito.verifyNoInteractions(vendorDebtService);
+        assertEquals(AttemptStatus.SUCCESS, alreadyDone.getStatus());
     }
 
     private void stubPrimary(UUID restaurantId, String subaccountCode) {

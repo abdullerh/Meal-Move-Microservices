@@ -238,6 +238,233 @@ class VendorDebtServiceTest {
         assertThat(d.getInstallmentIndex()).isEqualTo((short) 1);
     }
 
+    // --- recover + reverse (step e) ------------------------------------
+
+    @Test
+    void recoverForAttempt_turns_RESERVED_into_RECOVERED_and_decrements_counters() {
+        VendorDebt d = openDebt(490_838L, null, (short) 1, 147_251L);
+        UUID attemptId = UUID.randomUUID();
+        VendorDebtRecovery row = reservedRow(d.getId(), attemptId, 147_251L);
+        when(recoveries.findRecoverableByAttempt(attemptId)).thenReturn(List.of(row));
+        when(debts.findByIdForUpdate(d.getId())).thenReturn(Optional.of(d));
+
+        service.recoverForAttempt(attemptId, (debt, excess) -> { throw new AssertionError("no excess"); });
+
+        assertThat(row.getStatus()).isEqualTo(VendorDebtRecoveryStatus.RECOVERED);
+        assertThat(row.getAmountKobo()).isEqualTo(147_251L);
+        assertThat(row.getFinalizedAt()).isEqualTo(clock.instant());
+        assertThat(d.getOutstandingKobo()).isEqualTo(490_838L - 147_251L);
+        assertThat(d.getReservedKobo()).isZero();
+        assertThat(d.getStatus()).isEqualTo(VendorDebtStatus.OPEN); // still money to pay
+    }
+
+    @Test
+    void recoverForAttempt_closes_the_debt_when_outstanding_reaches_zero() {
+        VendorDebt d = openDebt(490_838L, VendorDebtSpeedup.FULL, (short) 0, 490_838L);
+        UUID attemptId = UUID.randomUUID();
+        VendorDebtRecovery row = reservedRow(d.getId(), attemptId, 490_838L);
+        when(recoveries.findRecoverableByAttempt(attemptId)).thenReturn(List.of(row));
+        when(debts.findByIdForUpdate(d.getId())).thenReturn(Optional.of(d));
+
+        service.recoverForAttempt(attemptId, null);
+
+        assertThat(d.getStatus()).isEqualTo(VendorDebtStatus.CLOSED);
+        assertThat(d.getFinalizedAt()).isEqualTo(clock.instant());
+        assertThat(d.getOutstandingKobo()).isZero();
+    }
+
+    @Test
+    void recoverForAttempt_from_RELEASED_row_does_not_touch_reserved_kobo() {
+        // Late success after ABANDONED: reserved_kobo was already rewound at release time.
+        VendorDebt d = openDebt(490_838L, null, (short) 0, 0L); // reserved already 0
+        UUID attemptId = UUID.randomUUID();
+        VendorDebtRecovery row = VendorDebtRecovery.builder()
+                .id(UUID.randomUUID())
+                .vendorDebtId(d.getId())
+                .paymentAttemptId(attemptId)
+                .amountKobo(147_251L)
+                .installmentIndex((short) 0)
+                .status(VendorDebtRecoveryStatus.RELEASED)
+                .createdAt(clock.instant())
+                .updatedAt(clock.instant())
+                .build();
+        when(recoveries.findRecoverableByAttempt(attemptId)).thenReturn(List.of(row));
+        when(debts.findByIdForUpdate(d.getId())).thenReturn(Optional.of(d));
+
+        service.recoverForAttempt(attemptId, null);
+
+        assertThat(row.getStatus()).isEqualTo(VendorDebtRecoveryStatus.RECOVERED);
+        assertThat(d.getOutstandingKobo()).isEqualTo(490_838L - 147_251L);
+        assertThat(d.getReservedKobo()).isZero(); // unchanged
+    }
+
+    @Test
+    void recoverForAttempt_fires_handler_with_excess_when_slice_exceeds_outstanding() {
+        // Debt shrunk to 50_000 between release and late success - slice 147_251 can only
+        // recover 50_000, and the 97_251 excess must reach the admin.
+        VendorDebt d = openDebt(490_838L, null, (short) 0, 0L);
+        d.setOutstandingKobo(50_000L);
+        UUID attemptId = UUID.randomUUID();
+        VendorDebtRecovery row = VendorDebtRecovery.builder()
+                .id(UUID.randomUUID())
+                .vendorDebtId(d.getId())
+                .paymentAttemptId(attemptId)
+                .amountKobo(147_251L)
+                .installmentIndex((short) 0)
+                .status(VendorDebtRecoveryStatus.RELEASED)
+                .createdAt(clock.instant())
+                .updatedAt(clock.instant())
+                .build();
+        when(recoveries.findRecoverableByAttempt(attemptId)).thenReturn(List.of(row));
+        when(debts.findByIdForUpdate(d.getId())).thenReturn(Optional.of(d));
+        long[] seen = {0L};
+        VendorDebtService.OverRecoveryHandler handler = (debt, excess) -> seen[0] = excess;
+
+        service.recoverForAttempt(attemptId, handler);
+
+        assertThat(seen[0]).isEqualTo(97_251L);
+        assertThat(row.getAmountKobo()).isEqualTo(50_000L); // stored as what actually came back
+        assertThat(d.getOutstandingKobo()).isZero();
+        assertThat(d.getStatus()).isEqualTo(VendorDebtStatus.CLOSED);
+    }
+
+    @Test
+    void recoverForAttempt_clamps_reserved_when_another_attempt_still_holds_a_reservation() {
+        // Concurrent state: attempt B still has 500_000 RESERVED; attempt X's 400_000 was
+        // RELEASED earlier. X's late success now reduces outstanding from 800_000 to 400_000;
+        // reserved must drop from 500_000 to 400_000 so ck_vendor_debt_reserved_le_outstanding
+        // still holds when the row is flushed.
+        VendorDebt d = openDebt(900_000L, null, (short) 2, 500_000L);
+        d.setOutstandingKobo(800_000L);
+        UUID attemptX = UUID.randomUUID();
+        VendorDebtRecovery releasedFromX = VendorDebtRecovery.builder()
+                .id(UUID.randomUUID())
+                .vendorDebtId(d.getId())
+                .paymentAttemptId(attemptX)
+                .amountKobo(400_000L)
+                .installmentIndex((short) 0)
+                .status(VendorDebtRecoveryStatus.RELEASED)
+                .createdAt(clock.instant())
+                .updatedAt(clock.instant())
+                .build();
+        when(recoveries.findRecoverableByAttempt(attemptX)).thenReturn(List.of(releasedFromX));
+        when(debts.findByIdForUpdate(d.getId())).thenReturn(Optional.of(d));
+        // After recovery there is still attempt B's 500_000 RESERVED in the ledger.
+        when(recoveries.sumReservedByDebt(d.getId())).thenReturn(500_000L);
+
+        service.recoverForAttempt(attemptX, null);
+
+        assertThat(d.getOutstandingKobo()).isEqualTo(400_000L);
+        assertThat(d.getReservedKobo()).isEqualTo(400_000L);
+        assertThat(d.getReservedKobo()).isLessThanOrEqualTo(d.getOutstandingKobo());
+        assertThat(d.getStatus()).isEqualTo(VendorDebtStatus.OPEN);
+    }
+
+    @Test
+    void recoverForAttempt_on_CLOSED_debt_stores_zero_and_alerts_full_excess() {
+        // Debt was already fully recovered by earlier orders; attempt X's RELEASED slice now
+        // comes back as a late success. The recovery row closes at 0 kobo (V12 relaxed the
+        // amount_kobo check to >= 0), and the whole planned slice is surfaced as excess.
+        VendorDebt d = openDebt(490_838L, null, (short) 4, 0L);
+        d.setOutstandingKobo(0L);
+        d.setStatus(VendorDebtStatus.CLOSED);
+        Instant closedAt = clock.instant().minusSeconds(60);
+        d.setFinalizedAt(closedAt);
+        UUID attemptX = UUID.randomUUID();
+        VendorDebtRecovery releasedFromX = VendorDebtRecovery.builder()
+                .id(UUID.randomUUID())
+                .vendorDebtId(d.getId())
+                .paymentAttemptId(attemptX)
+                .amountKobo(147_251L)
+                .installmentIndex((short) 0)
+                .status(VendorDebtRecoveryStatus.RELEASED)
+                .createdAt(clock.instant())
+                .updatedAt(clock.instant())
+                .build();
+        when(recoveries.findRecoverableByAttempt(attemptX)).thenReturn(List.of(releasedFromX));
+        when(debts.findByIdForUpdate(d.getId())).thenReturn(Optional.of(d));
+        when(recoveries.sumReservedByDebt(d.getId())).thenReturn(0L);
+        long[] seen = {-1L};
+        VendorDebtService.OverRecoveryHandler handler = (debt, excess) -> seen[0] = excess;
+
+        service.recoverForAttempt(attemptX, handler);
+
+        assertThat(seen[0]).isEqualTo(147_251L);
+        assertThat(releasedFromX.getStatus()).isEqualTo(VendorDebtRecoveryStatus.RECOVERED);
+        assertThat(releasedFromX.getAmountKobo()).isZero();
+        assertThat(releasedFromX.getFinalizedAt()).isEqualTo(clock.instant());
+        assertThat(d.getOutstandingKobo()).isZero();
+        assertThat(d.getStatus()).isEqualTo(VendorDebtStatus.CLOSED);
+        assertThat(d.getFinalizedAt()).isEqualTo(closedAt); // unchanged
+    }
+
+    @Test
+    void recoverForAttempt_is_idempotent_a_second_call_is_a_noop() {
+        VendorDebt d = openDebt(490_838L, null, (short) 1, 147_251L);
+        UUID attemptId = UUID.randomUUID();
+        VendorDebtRecovery row = reservedRow(d.getId(), attemptId, 147_251L);
+        when(recoveries.findRecoverableByAttempt(attemptId)).thenReturn(List.of(row), List.of());
+        when(debts.findByIdForUpdate(d.getId())).thenReturn(Optional.of(d));
+
+        service.recoverForAttempt(attemptId, null);
+        long outstandingAfterFirst = d.getOutstandingKobo();
+        service.recoverForAttempt(attemptId, null);
+
+        assertThat(d.getOutstandingKobo()).isEqualTo(outstandingAfterFirst);
+    }
+
+    @Test
+    void reverseRecoveries_flips_RECOVERED_to_REVERSED_and_increments_outstanding() {
+        VendorDebt d = openDebt(490_838L, null, (short) 1, 0L);
+        d.setOutstandingKobo(490_838L - 147_251L); // already partly recovered
+        UUID attemptId = UUID.randomUUID();
+        VendorDebtRecovery row = VendorDebtRecovery.builder()
+                .id(UUID.randomUUID())
+                .vendorDebtId(d.getId())
+                .paymentAttemptId(attemptId)
+                .amountKobo(147_251L)
+                .installmentIndex((short) 0)
+                .status(VendorDebtRecoveryStatus.RECOVERED)
+                .createdAt(clock.instant())
+                .updatedAt(clock.instant())
+                .build();
+        when(recoveries.findRecoveredByAttempt(attemptId)).thenReturn(List.of(row));
+        when(debts.findByIdForUpdate(d.getId())).thenReturn(Optional.of(d));
+
+        service.reverseRecoveries(attemptId);
+
+        assertThat(row.getStatus()).isEqualTo(VendorDebtRecoveryStatus.REVERSED);
+        assertThat(row.getFinalizedAt()).isEqualTo(clock.instant());
+        assertThat(d.getOutstandingKobo()).isEqualTo(490_838L);
+    }
+
+    @Test
+    void reverseRecoveries_reopens_a_CLOSED_debt() {
+        VendorDebt d = openDebt(490_838L, null, (short) 4, 0L);
+        d.setOutstandingKobo(0L);
+        d.setStatus(VendorDebtStatus.CLOSED);
+        d.setFinalizedAt(clock.instant().minusSeconds(60));
+        UUID attemptId = UUID.randomUUID();
+        VendorDebtRecovery row = VendorDebtRecovery.builder()
+                .id(UUID.randomUUID())
+                .vendorDebtId(d.getId())
+                .paymentAttemptId(attemptId)
+                .amountKobo(147_251L)
+                .installmentIndex((short) 0)
+                .status(VendorDebtRecoveryStatus.RECOVERED)
+                .createdAt(clock.instant())
+                .updatedAt(clock.instant())
+                .build();
+        when(recoveries.findRecoveredByAttempt(attemptId)).thenReturn(List.of(row));
+        when(debts.findByIdForUpdate(d.getId())).thenReturn(Optional.of(d));
+
+        service.reverseRecoveries(attemptId);
+
+        assertThat(d.getStatus()).isEqualTo(VendorDebtStatus.OPEN);
+        assertThat(d.getFinalizedAt()).isNull();
+        assertThat(d.getOutstandingKobo()).isEqualTo(147_251L);
+    }
+
     @Test
     void releaseReservations_moves_RESERVED_rows_to_RELEASED_and_rewinds_counters() {
         VendorDebt d = openDebt(490_838L, null, (short) 1, 147_251L);
@@ -261,6 +488,19 @@ class VendorDebtServiceTest {
         assertThat(row.getFinalizedAt()).isEqualTo(clock.instant());
         assertThat(d.getReservedKobo()).isZero();
         assertThat(d.getInstallmentIndex()).isZero();
+    }
+
+    private VendorDebtRecovery reservedRow(UUID debtId, UUID attemptId, long amountKobo) {
+        return VendorDebtRecovery.builder()
+                .id(UUID.randomUUID())
+                .vendorDebtId(debtId)
+                .paymentAttemptId(attemptId)
+                .amountKobo(amountKobo)
+                .installmentIndex((short) 0)
+                .status(VendorDebtRecoveryStatus.RESERVED)
+                .createdAt(clock.instant())
+                .updatedAt(clock.instant())
+                .build();
     }
 
     private VendorDebt openDebt(long originalKobo, VendorDebtSpeedup speedup,

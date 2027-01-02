@@ -54,7 +54,7 @@ public class RefundService {
     };
 
     private final RefundRepository refunds;
-    private final VendorDebtService vendorDebts;
+    private final VendorDebtLedger ledger;
     private final Clock clock;
 
     /**
@@ -142,8 +142,11 @@ public class RefundService {
     }
 
     /**
-     * Terminal success. Also flips any debt that was created for this refund from
-     * AWAITING_REFUND to OPEN, so recovery can begin on the vendor's next order.
+     * Terminal success. Flips any AWAITING_REFUND debt created for this refund to OPEN so
+     * recovery can begin on the vendor's next order, and reverses any RECOVERED rows on
+     * the refunded attempt - the customer has been paid back, the recovery must be undone.
+     * Both debt changes happen under the per-restaurant lock held by
+     * {@link VendorDebtLedger#onRefundSucceeded}.
      */
     @Transactional
     public Refund markRefunded(UUID refundId) {
@@ -157,14 +160,14 @@ public class RefundService {
         r.setUpdatedAt(now);
         r.setFinalizedAt(now);
         Refund saved = refunds.save(r);
-        vendorDebts.activateOnRefundSucceeded(refundId);
+        ledger.onRefundSucceeded(refundId, saved.getPaymentAttemptId());
         return saved;
     }
 
     /**
      * Terminal failure. Caller is responsible for alerting SUPERADMIN + FINANCE. Any debt
-     * attached to this refund is CANCELLED in the same transaction - the customer was never
-     * paid, so Meal Move has nothing to recover.
+     * attached to this refund is CANCELLED under the per-restaurant lock - the customer
+     * was never paid, so Meal Move has nothing to recover.
      */
     @Transactional
     public Refund markFailed(UUID refundId, String failureCode, String failureMessage) {
@@ -178,7 +181,7 @@ public class RefundService {
         r.setUpdatedAt(now);
         r.setFinalizedAt(now);
         Refund saved = refunds.save(r);
-        vendorDebts.cancelOnRefundFailed(refundId);
+        ledger.onRefundFailed(refundId, saved.getPaymentAttemptId());
         return saved;
     }
 

@@ -88,6 +88,7 @@ public class WebhookService {
     private final Clock clock;
     private final RefundRepository refunds;
     private final RefundService refundService;
+    private final VendorDebtLedger ledger;
     @Autowired @Lazy private WebhookService self;
 
     /** Context the apply step runs under; controls which transitions are legal. */
@@ -326,6 +327,7 @@ public class WebhookService {
             attempt.setFailureMessage("Paystack has no record of this reference");
             attempt.setFinalizedAt(now);
             attempts.save(attempt);
+            ledger.onAttemptTerminalNoRecovery(attempt.getId());
             log.info("Attempt {} finalised as ABANDONED (Paystack NOT_FOUND)", reference);
             return;
         }
@@ -336,6 +338,7 @@ public class WebhookService {
             attempt.setFailureMessage(verify.gateway_response());
             attempt.setFinalizedAt(now);
             attempts.save(attempt);
+            ledger.onAttemptTerminalNoRecovery(attempt.getId());
             log.info("Attempt {} finalised as ABANDONED (phase-B, paystack={})",
                     reference, verify.status());
             return;
@@ -350,6 +353,7 @@ public class WebhookService {
             attempt.setFailureMessage(verify.gateway_response());
             attempt.setFinalizedAt(now);
             attempts.save(attempt);
+            ledger.onAttemptTerminalNoRecovery(attempt.getId());
             outbox.write("payment-failed", "Order", attempt.getOrderId().toString(),
                     new PaymentFailedEvent(attempt.getOrderId(),
                             verify.gateway_response() == null ? verify.status() : verify.gateway_response(),
@@ -366,6 +370,7 @@ public class WebhookService {
         attempt.setFailureMessage(verify.gateway_response());
         attempt.setFinalizedAt(now);
         attempts.save(attempt);
+        ledger.onAttemptTerminalNoRecovery(attempt.getId());
         log.info("Attempt {} finalised as ABANDONED (phase-B, paystack={})", reference, verify.status());
     }
 
@@ -392,6 +397,9 @@ public class WebhookService {
             attempt.setNeedsRefund(true);
             attempt.setFinalizedAt(now);
             attempts.save(attempt);
+            // The money came in at the wrong amount and will be refunded. Release the
+            // reservations so future orders can recover this debt instead.
+            ledger.onAttemptTerminalNoRecovery(attempt.getId());
             log.warn("Verification mismatch on reference {}: expected={} kobo NGN, got={} kobo {}; needs_refund=true",
                     attempt.getReference(), attempt.getAmountKobo(), verify.amount(), verify.currency());
             return;
@@ -402,6 +410,9 @@ public class WebhookService {
             recordPaidNeedsRefundInSameTx(attempt, now,
                     "DOUBLE_CHARGE",
                     "Another attempt for this order already succeeded");
+            // PAID_NEEDS_REFUND counts as success for the ledger: money came in, even if it
+            // will be refunded. The refund will reverse through the normal path.
+            ledger.onAttemptSucceeded(attempt.getId());
             log.warn("Double-charge on reference {} (pre-check); recorded PAID_NEEDS_REFUND", attempt.getReference());
             return;
         }
@@ -429,6 +440,7 @@ public class WebhookService {
                     attempt.getReference());
             return;
         }
+        ledger.onAttemptSucceeded(attempt.getId());
         BigDecimal naira = BigDecimal.valueOf(attempt.getAmountKobo())
                 .divide(BigDecimal.valueOf(100), 2, RoundingMode.UNNECESSARY);
         outbox.write("payment-succeeded", "Order", attempt.getOrderId().toString(),
@@ -464,6 +476,9 @@ public class WebhookService {
         attempt.setFinalizedAt(now);
         attempt.setLastVerifiedAt(now);
         attempts.save(attempt);
+        // Same ledger rule as the in-tx path: PAID_NEEDS_REFUND is a recovery event. The
+        // refund that follows reverses it.
+        ledger.onAttemptSucceeded(attemptId);
     }
 
     /**

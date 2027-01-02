@@ -215,7 +215,8 @@ public class RefundRequestedListener {
      * amount X, the main account received T, the vendor's subaccount received (X - T), and
      * Meal Move paid the Paystack fee F out of its T share. On refund the customer gets X
      * back from the main balance, so the vendor-side loss is their subaccount share
-     * (X - T) and the fee F stays a Meal Move cost either way.
+     * (X - T). Meal Move pays F at payment time; on a vendor rejection the vendor repays
+     * it, otherwise Meal Move absorbs it.
      *
      * <ul>
      *   <li>{@code VENDOR_REJECTION} - vendor is at fault, so they also repay the fee:

@@ -1,8 +1,10 @@
 package com.mealmove.payment.repository;
 
 import com.mealmove.payment.model.PaymentAttempt;
+import jakarta.persistence.LockModeType;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
@@ -14,6 +16,15 @@ import java.util.UUID;
 public interface PaymentAttemptRepository extends JpaRepository<PaymentAttempt, UUID> {
 
     Optional<PaymentAttempt> findByReference(String reference);
+
+    /**
+     * Row-level FOR UPDATE on one attempt. Used by release paths that need to freeze the
+     * attempt row before they take the per-restaurant lock (service-wide lock order:
+     * attempt row → restaurant lock → debts).
+     */
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("SELECT a FROM PaymentAttempt a WHERE a.id = :id")
+    Optional<PaymentAttempt> findByIdForUpdate(@Param("id") UUID id);
 
     /** Latest attempt for an order, highest attempt_no first. Used by initialize to decide whether to reuse. */
     @Query("SELECT a FROM PaymentAttempt a WHERE a.orderId = :orderId ORDER BY a.attemptNo DESC")

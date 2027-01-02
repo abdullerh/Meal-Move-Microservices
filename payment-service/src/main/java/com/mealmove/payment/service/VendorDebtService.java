@@ -18,7 +18,9 @@ import java.math.RoundingMode;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.UUID;
 
 /**
@@ -211,7 +213,8 @@ public class VendorDebtService {
      * Release path: Paystack initialize failed, abandon lifted, or any other
      * "the attempt will never reach SUCCESS" outcome. Moves every RESERVED row on the
      * attempt to RELEASED, rewinds {@code reserved_kobo} and {@code installment_index}
-     * on the matching debt. Assumes the caller already holds the per-restaurant lock.
+     * on the matching debt. Idempotent: non-RESERVED rows are skipped, so a replay just
+     * finds nothing to do. Assumes the caller already holds the per-restaurant lock.
      */
     @Transactional
     public void releaseReservations(UUID paymentAttemptId) {
@@ -231,6 +234,116 @@ public class VendorDebtService {
             log.info("Released reservation of {} kobo on debt {} from attempt {}",
                     r.getAmountKobo(), d.getId(), paymentAttemptId);
         }
+    }
+
+    /**
+     * Recover path: attempt reached SUCCESS (or PAID_NEEDS_REFUND). Moves RESERVED and
+     * RELEASED rows on the attempt to RECOVERED and decrements {@code outstanding_kobo}
+     * by the recovered amount. A RESERVED row also drops its slice out of
+     * {@code reserved_kobo} (a RELEASED row already rewound those at release time, so
+     * only outstanding moves). When a debt's outstanding hits 0 we CLOSE it.
+     *
+     * <p>Over-recovery handling. A RELEASED row coming back as a late success may find
+     * that later orders already swept most of the debt. We recover only what is still
+     * owed and fire {@code handler} with the excess so the ledger component can alert an
+     * admin. The recovery row's {@code amount_kobo} is updated to what actually came
+     * back so sum(recovery.amount) always equals original - outstanding after settling.
+     *
+     * <p>Idempotent. RECOVERED and REVERSED rows are left alone, so a replay of
+     * SUCCESS (webhook + verify sweep + reconciler) never double-counts. Assumes the
+     * caller already holds the per-restaurant lock.
+     */
+    @Transactional
+    public void recoverForAttempt(UUID paymentAttemptId, OverRecoveryHandler handler) {
+        List<VendorDebtRecovery> rows = recoveries.findRecoverableByAttempt(paymentAttemptId);
+        Instant now = clock.instant();
+        Set<UUID> touchedDebts = new LinkedHashSet<>();
+        for (VendorDebtRecovery r : rows) {
+            VendorDebt d = debts.findByIdForUpdate(r.getVendorDebtId()).orElseThrow();
+            long plannedSlice = r.getAmountKobo();
+            long toRecover = Math.min(plannedSlice, Math.max(0L, d.getOutstandingKobo()));
+            long excess = plannedSlice - toRecover;
+
+            if (r.getStatus() == VendorDebtRecoveryStatus.RESERVED) {
+                // RESERVED rows still carry their slice in debt.reserved_kobo; take it out.
+                d.setReservedKobo(Math.max(0L, d.getReservedKobo() - plannedSlice));
+            }
+            d.setOutstandingKobo(Math.max(0L, d.getOutstandingKobo() - toRecover));
+            d.setUpdatedAt(now);
+            if (d.getOutstandingKobo() == 0L && d.getStatus() == VendorDebtStatus.OPEN) {
+                d.setStatus(VendorDebtStatus.CLOSED);
+                d.setFinalizedAt(now);
+            }
+            debts.save(d);
+
+            r.setStatus(VendorDebtRecoveryStatus.RECOVERED);
+            r.setAmountKobo(toRecover);
+            r.setFinalizedAt(now);
+            r.setUpdatedAt(now);
+            recoveries.save(r);
+            touchedDebts.add(d.getId());
+            log.info("Recovered {} kobo on debt {} from attempt {} (planned {}, excess {})",
+                    toRecover, d.getId(), paymentAttemptId, plannedSlice, excess);
+
+            if (excess > 0L && handler != null) handler.onExcess(d, excess);
+        }
+
+        // Clamp reserved_kobo on each touched debt so the CHECK
+        // (reserved_kobo <= outstanding_kobo) still holds when a concurrent attempt still
+        // has RESERVED rows against this debt and outstanding has just dropped below the
+        // sum of those reservations. The clamp is a silent downshift: the other attempt's
+        // RESERVED row row stays put; its recoverForAttempt will then just surface the
+        // excess the same way any other over-recovery does.
+        for (UUID debtId : touchedDebts) {
+            VendorDebt d = debts.findByIdForUpdate(debtId).orElseThrow();
+            long remainingReserved = recoveries.sumReservedByDebt(debtId);
+            long clamped = Math.min(remainingReserved, d.getOutstandingKobo());
+            if (clamped != d.getReservedKobo()) {
+                log.info("Clamped reserved_kobo on debt {} from {} to {} (outstanding={}, sum RESERVED={})",
+                        debtId, d.getReservedKobo(), clamped, d.getOutstandingKobo(), remainingReserved);
+                d.setReservedKobo(clamped);
+                d.setUpdatedAt(now);
+                debts.save(d);
+            }
+        }
+    }
+
+    /**
+     * Reverse path: a refund landed on an attempt whose slices were already RECOVERED.
+     * Moves RECOVERED rows to REVERSED, returns the recovered amount to
+     * {@code outstanding_kobo}, and reopens a CLOSED debt to OPEN (clearing
+     * {@code finalized_at}) so future orders can pay it down again.
+     *
+     * <p>Idempotent. Only RECOVERED rows are touched; REVERSED rows stay put. Assumes
+     * the caller already holds the per-restaurant lock.
+     */
+    @Transactional
+    public void reverseRecoveries(UUID paymentAttemptId) {
+        List<VendorDebtRecovery> rows = recoveries.findRecoveredByAttempt(paymentAttemptId);
+        Instant now = clock.instant();
+        for (VendorDebtRecovery r : rows) {
+            VendorDebt d = debts.findByIdForUpdate(r.getVendorDebtId()).orElseThrow();
+            d.setOutstandingKobo(d.getOutstandingKobo() + r.getAmountKobo());
+            d.setUpdatedAt(now);
+            if (d.getStatus() == VendorDebtStatus.CLOSED) {
+                d.setStatus(VendorDebtStatus.OPEN);
+                d.setFinalizedAt(null);
+            }
+            debts.save(d);
+
+            r.setStatus(VendorDebtRecoveryStatus.REVERSED);
+            r.setFinalizedAt(now);
+            r.setUpdatedAt(now);
+            recoveries.save(r);
+            log.info("Reversed recovery of {} kobo on debt {} from attempt {}",
+                    r.getAmountKobo(), d.getId(), paymentAttemptId);
+        }
+    }
+
+    /** Callback for the rare late-recovery case where a slice exceeds the debt left to pay. */
+    @FunctionalInterface
+    public interface OverRecoveryHandler {
+        void onExcess(VendorDebt debt, long excessKobo);
     }
 
     /**

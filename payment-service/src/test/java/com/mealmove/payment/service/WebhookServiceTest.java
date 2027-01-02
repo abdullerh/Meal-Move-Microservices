@@ -50,6 +50,7 @@ class WebhookServiceTest {
     @Mock OutboxWriter outbox;
     @Mock com.mealmove.payment.repository.RefundRepository refunds;
     @Mock RefundService refundService;
+    @Mock VendorDebtLedger ledger;
 
     private final ObjectMapper om = JsonMapper.builder().build();
     private final PaystackProperties paystackProperties = new PaystackProperties(
@@ -61,7 +62,7 @@ class WebhookServiceTest {
     @BeforeEach
     void setUp() {
         service = new WebhookService(paystack, attempts, processedWebhooks, outbox,
-                paystackProperties, om, clock, refunds, refundService);
+                paystackProperties, om, clock, refunds, refundService, ledger);
         // Spring's @Lazy self-proxy isn't built by the plain constructor; wire it to
         // this instance so the self.applyVerifiedWebhook / self.recordPaidNeedsRefundNewTx
         // calls fire in tests.

@@ -294,23 +294,38 @@ public class PaymentService {
      * Paystack initialize failed - release any debt slices we reserved for this attempt,
      * rewind the matching debt counters, and mark the attempt FAILED so the next
      * initialize allocates a fresh attempt_no. REQUIRES_NEW keeps the release independent
-     * of any outer tx that was poisoned by the initialize exception. Holds the
-     * per-restaurant lock across the release so it serialises against any in-flight
-     * planner for the same vendor.
+     * of any outer tx that was poisoned by the initialize exception.
+     *
+     * <p>Lock order: attempt row FOR UPDATE → restaurant lock → debt rows. The attempt row
+     * already exists (planAndReserveNewAttempt inserted it before the Paystack call), so we
+     * take it first, matching the service-wide rule. {@link #planAndReserveNewAttempt} is
+     * the single exception that takes the restaurant lock first, because the attempt row it
+     * would lock doesn't exist yet.
+     *
+     * <p>Only a still-PENDING attempt is flipped to FAILED: if a late webhook raced us here
+     * and already marked the row terminal, we don't clobber its outcome.
      */
     @Transactional(propagation = Propagation.REQUIRES_NEW)
     public void releaseReservationsAndFailAttempt(UUID attemptId, UUID restaurantId,
                                                    String failureCode, String failureMessage) {
+        PaymentAttempt attempt = attempts.findByIdForUpdate(attemptId).orElse(null);
+        if (attempt == null) {
+            log.warn("releaseReservationsAndFailAttempt: no attempt {} - nothing to do", attemptId);
+            return;
+        }
+        if (attempt.getStatus() != AttemptStatus.PENDING) {
+            log.info("releaseReservationsAndFailAttempt: attempt {} is already {} - leaving it",
+                    attemptId, attempt.getStatus());
+            return;
+        }
         restaurantLocks.ensureRow(restaurantId);
         restaurantLocks.lock(restaurantId);
         vendorDebtService.releaseReservations(attemptId);
-        attempts.findById(attemptId).ifPresent(a -> {
-            a.setStatus(AttemptStatus.FAILED);
-            a.setFailureCode(failureCode);
-            a.setFailureMessage(failureMessage);
-            a.setFinalizedAt(clock.instant());
-            attempts.save(a);
-        });
+        attempt.setStatus(AttemptStatus.FAILED);
+        attempt.setFailureCode(failureCode);
+        attempt.setFailureMessage(failureMessage);
+        attempt.setFinalizedAt(clock.instant());
+        attempts.save(attempt);
     }
 
     private InitializePaymentResponse respond(PaymentAttempt a) {

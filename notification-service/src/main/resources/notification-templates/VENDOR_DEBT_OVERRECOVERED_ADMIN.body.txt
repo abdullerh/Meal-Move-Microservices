@@ -1,0 +1,5 @@
+A late-success attempt recovered more debt than the vendor still owed on order {orderId}.
+
+Debt {debtId} was already being paid down when the slice came in, so the vendor now has a credit of {excess} that must be paid back manually.
+
+Before paying this back, check that this order wasn't refunded. If it was, the vendor is not owed this amount.

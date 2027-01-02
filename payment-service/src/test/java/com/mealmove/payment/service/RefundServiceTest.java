@@ -31,14 +31,14 @@ import static org.mockito.Mockito.when;
 class RefundServiceTest {
 
     @Mock RefundRepository refunds;
-    @Mock VendorDebtService vendorDebts;
+    @Mock VendorDebtLedger ledger;
     private final Clock clock = Clock.fixed(Instant.parse("2026-12-28T10:00:00Z"), ZoneOffset.UTC);
 
     private RefundService service;
 
     @BeforeEach
     void setUp() {
-        service = new RefundService(refunds, vendorDebts, clock);
+        service = new RefundService(refunds, ledger, clock);
         when(refunds.save(any(Refund.class))).thenAnswer(i -> i.getArgument(0));
     }
 
