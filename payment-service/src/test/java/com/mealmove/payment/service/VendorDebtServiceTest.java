@@ -47,7 +47,17 @@ class VendorDebtServiceTest {
     @BeforeEach
     void setUp() {
         service = new VendorDebtService(debts, recoveries, clock);
-        when(debts.save(any(VendorDebt.class))).thenAnswer(i -> i.getArgument(0));
+        // Every debt save must hold ck_vendor_debt_reserved_le_outstanding. Real Postgres
+        // rejects a save that breaks the invariant; this guard makes sure the mocked path
+        // does too so a future regression that leaves an intermediate invalid state can't
+        // slip past the unit tests.
+        when(debts.save(any(VendorDebt.class))).thenAnswer(i -> {
+            VendorDebt saved = i.getArgument(0);
+            assertThat(saved.getReservedKobo())
+                    .as("reserved_kobo must not exceed outstanding_kobo on any save (debt=%s)", saved.getId())
+                    .isLessThanOrEqualTo(saved.getOutstandingKobo());
+            return saved;
+        });
         when(recoveries.save(any(VendorDebtRecovery.class))).thenAnswer(i -> i.getArgument(0));
     }
 

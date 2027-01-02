@@ -18,9 +18,7 @@ import java.math.RoundingMode;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.ArrayList;
-import java.util.LinkedHashSet;
 import java.util.List;
-import java.util.Set;
 import java.util.UUID;
 
 /**
@@ -257,20 +255,30 @@ public class VendorDebtService {
     public void recoverForAttempt(UUID paymentAttemptId, OverRecoveryHandler handler) {
         List<VendorDebtRecovery> rows = recoveries.findRecoverableByAttempt(paymentAttemptId);
         Instant now = clock.instant();
-        Set<UUID> touchedDebts = new LinkedHashSet<>();
         for (VendorDebtRecovery r : rows) {
+            // Read the sum of RESERVED amounts on this debt BEFORE any entity write. No
+            // changes for this debt are pending yet, so the sum reflects the DB: if this
+            // row is still RESERVED, its own slice is part of the sum.
+            long sumReservedIncludingThis = recoveries.sumReservedByDebt(r.getVendorDebtId());
             VendorDebt d = debts.findByIdForUpdate(r.getVendorDebtId()).orElseThrow();
             long plannedSlice = r.getAmountKobo();
             long toRecover = Math.min(plannedSlice, Math.max(0L, d.getOutstandingKobo()));
             long excess = plannedSlice - toRecover;
+            long newOutstanding = Math.max(0L, d.getOutstandingKobo() - toRecover);
+            // This row is about to leave the RESERVED set: subtract its slice from the
+            // sum-of-RESERVED figure only when it was still RESERVED at the read.
+            long remainingReserved = r.getStatus() == VendorDebtRecoveryStatus.RESERVED
+                    ? Math.max(0L, sumReservedIncludingThis - plannedSlice)
+                    : sumReservedIncludingThis;
+            // Clamp so ck_vendor_debt_reserved_le_outstanding always holds at the single
+            // save below - when a concurrent attempt still reserves more than the new
+            // outstanding, its recoverForAttempt will surface the residual as over-recovery.
+            long newReserved = Math.min(remainingReserved, newOutstanding);
 
-            if (r.getStatus() == VendorDebtRecoveryStatus.RESERVED) {
-                // RESERVED rows still carry their slice in debt.reserved_kobo; take it out.
-                d.setReservedKobo(Math.max(0L, d.getReservedKobo() - plannedSlice));
-            }
-            d.setOutstandingKobo(Math.max(0L, d.getOutstandingKobo() - toRecover));
+            d.setOutstandingKobo(newOutstanding);
+            d.setReservedKobo(newReserved);
             d.setUpdatedAt(now);
-            if (d.getOutstandingKobo() == 0L && d.getStatus() == VendorDebtStatus.OPEN) {
+            if (newOutstanding == 0L && d.getStatus() == VendorDebtStatus.OPEN) {
                 d.setStatus(VendorDebtStatus.CLOSED);
                 d.setFinalizedAt(now);
             }
@@ -281,30 +289,11 @@ public class VendorDebtService {
             r.setFinalizedAt(now);
             r.setUpdatedAt(now);
             recoveries.save(r);
-            touchedDebts.add(d.getId());
-            log.info("Recovered {} kobo on debt {} from attempt {} (planned {}, excess {})",
-                    toRecover, d.getId(), paymentAttemptId, plannedSlice, excess);
+            log.info("Recovered {} kobo on debt {} from attempt {} (planned {}, excess {}, reserved {} -> {})",
+                    toRecover, d.getId(), paymentAttemptId, plannedSlice, excess,
+                    sumReservedIncludingThis, newReserved);
 
             if (excess > 0L && handler != null) handler.onExcess(d, excess);
-        }
-
-        // Clamp reserved_kobo on each touched debt so the CHECK
-        // (reserved_kobo <= outstanding_kobo) still holds when a concurrent attempt still
-        // has RESERVED rows against this debt and outstanding has just dropped below the
-        // sum of those reservations. The clamp is a silent downshift: the other attempt's
-        // RESERVED row row stays put; its recoverForAttempt will then just surface the
-        // excess the same way any other over-recovery does.
-        for (UUID debtId : touchedDebts) {
-            VendorDebt d = debts.findByIdForUpdate(debtId).orElseThrow();
-            long remainingReserved = recoveries.sumReservedByDebt(debtId);
-            long clamped = Math.min(remainingReserved, d.getOutstandingKobo());
-            if (clamped != d.getReservedKobo()) {
-                log.info("Clamped reserved_kobo on debt {} from {} to {} (outstanding={}, sum RESERVED={})",
-                        debtId, d.getReservedKobo(), clamped, d.getOutstandingKobo(), remainingReserved);
-                d.setReservedKobo(clamped);
-                d.setUpdatedAt(now);
-                debts.save(d);
-            }
         }
     }
 
